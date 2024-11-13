@@ -61,3 +61,4 @@ changelog entry.
 
 - On macOS, fix the hot spot of `CursorIcon::Move`, `AllScroll` and `Cell`, whose y was their x.
 - On macOS, no longer panic when the system has no picture for a cursor.
+- On X11, report the bottom-right corner of `Window::set_ime_cursor_area` to the input method, so that its window does not cover the text being composed.
