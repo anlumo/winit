@@ -70,3 +70,4 @@ changelog entry.
 - On X11, fix a click of the wheel reported by a button, as remote desktops do, being counted twice.
 - On Windows, no longer report a size of zero while a window is minimized.
 - On Windows, fix a freeze when a program such as Punto Switcher switches the keyboard layout.
+- On Linux, fix the scancode conversion of the browser, launcher, editing and media keys.
