@@ -94,3 +94,4 @@ changelog entry.
 - On X11, cancel the composition on Escape instead of committing a control character.
 - On Windows, fix a panic on a dead key whose key press was already sent.
 - On Wayland, send the serial of the latest input with the request for an activation token, so that the compositor honors the token.
+- On Windows, add the scancode conversion of the `Undo`, `Cut`, `Copy`, `Paste`, `Help`, `Eject`, `Sleep`, `WakeUp`, `Lang3` and `Lang4` keys.
