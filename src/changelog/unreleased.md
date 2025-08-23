@@ -64,3 +64,4 @@ changelog entry.
 - On X11, report the bottom-right corner of `Window::set_ime_cursor_area` to the input method, so that its window does not cover the text being composed.
 - On macOS, fix the scancode conversion of `IntlBackslash`, `IntlRo`, the audio volume keys and others.
 - On macOS, fix a crash when a window is dropped on macOS 26.
+- On Windows, refresh the title bar on `Window::set_theme`, and let `Window::theme` return the new theme.
