@@ -65,3 +65,4 @@ changelog entry.
 - On macOS, fix the scancode conversion of `IntlBackslash`, `IntlRo`, the audio volume keys and others.
 - On macOS, fix a crash when a window is dropped on macOS 26.
 - On Windows, refresh the title bar on `Window::set_theme`, and let `Window::theme` return the new theme.
+- On Windows 11, fix a window that is dragged onto a monitor with another DPI being moved away from the cursor.
