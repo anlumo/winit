@@ -67,3 +67,4 @@ changelog entry.
 - On Windows, refresh the title bar on `Window::set_theme`, and let `Window::theme` return the new theme.
 - On Windows 11, fix a window that is dragged onto a monitor with another DPI being moved away from the cursor.
 - On Wayland, reduce the amount of empty `Ime::Preedit` events, and send none for a window that has the IME disabled.
+- On X11, fix a click of the wheel reported by a button, as remote desktops do, being counted twice.
