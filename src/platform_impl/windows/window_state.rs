@@ -28,6 +28,9 @@ pub(crate) struct WindowState {
     pub min_size: Option<Size>,
     pub max_size: Option<Size>,
 
+    /// The last known size of the window surface
+    pub inner_size: PhysicalSize<u32>,
+
     pub resize_increments: Option<Size>,
 
     pub window_icon: Option<Icon>,
@@ -152,6 +155,8 @@ impl WindowState {
 
             min_size: attributes.min_inner_size,
             max_size: attributes.max_inner_size,
+
+            inner_size: PhysicalSize::default(),
 
             resize_increments: attributes.resize_increments,
 

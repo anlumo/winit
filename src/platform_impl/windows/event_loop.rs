@@ -1414,7 +1414,14 @@ unsafe fn public_window_callback_inner(
                     w.set_window_flags_in_place(|f| f.set(WindowFlags::MAXIMIZED, maximized));
                 }
             }
-            userdata.send_event(event);
+
+            let mut state = userdata.window_state_lock();
+            if (w, h) != (0, 0) && physical_size != state.inner_size {
+                // WM_SIZE is received with size (0, 0) when a window is minimized; ignore.
+                state.inner_size = physical_size;
+                drop(state);
+                userdata.send_event(event);
+            }
             result = ProcResult::Value(0);
         },
 

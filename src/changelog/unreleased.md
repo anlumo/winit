@@ -68,3 +68,4 @@ changelog entry.
 - On Windows 11, fix a window that is dragged onto a monitor with another DPI being moved away from the cursor.
 - On Wayland, reduce the amount of empty `Ime::Preedit` events, and send none for a window that has the IME disabled.
 - On X11, fix a click of the wheel reported by a button, as remote desktops do, being counted twice.
+- On Windows, no longer report a size of zero while a window is minimized.
