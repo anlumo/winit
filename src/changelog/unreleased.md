@@ -87,3 +87,4 @@ changelog entry.
 - On Windows, fix the cursor of `Ime::Preedit` after characters outside the BMP, such as emojis.
 - On macOS, take the text of the Character Viewer and other system services as `Ime::Commit`.
 - On Windows, fix a white rectangle showing up in a transparent window.
+- On Windows, take dark mode from the registry, since the undocumented function can give the wrong theme on Windows 11.
