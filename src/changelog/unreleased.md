@@ -44,6 +44,7 @@ changelog entry.
 
 - On Wayland, emit `WindowEvent::Occluded` when the compositor suspends or resumes the window
   (xdg-shell v6 `suspended` state).
+- On Wayland, added ext-background-effect-v1 support.
 
 ### Changed
 
