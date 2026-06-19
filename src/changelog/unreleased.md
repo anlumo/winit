@@ -72,3 +72,4 @@ changelog entry.
 - On Windows, fix a freeze when a program such as Punto Switcher switches the keyboard layout.
 - On Linux, fix the scancode conversion of the browser, launcher, editing and media keys.
 - On Android, add the scancode conversion of the Japanese, browser, `Help`, `CapsLock` and `Eject` keys.
+- On macOS, fix the cursor range of `Ime::Preedit` when the text has characters outside the BMP, such as emojis.
