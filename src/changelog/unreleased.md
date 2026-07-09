@@ -73,3 +73,4 @@ changelog entry.
 - On Linux, fix the scancode conversion of the browser, launcher, editing and media keys.
 - On Android, add the scancode conversion of the Japanese, browser, `Help`, `CapsLock` and `Eject` keys.
 - On macOS, fix the cursor range of `Ime::Preedit` when the text has characters outside the BMP, such as emojis.
+- On Wayland, fix a protocol error with compositors that have a `wl_surface` older than version 3.
