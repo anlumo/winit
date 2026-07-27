@@ -75,3 +75,4 @@ changelog entry.
 - On macOS, fix the cursor range of `Ime::Preedit` when the text has characters outside the BMP, such as emojis.
 - On Wayland, fix a protocol error with compositors that have a `wl_surface` older than version 3.
 - On Windows, fix a leaked `HDC` on every query of a window's DPI.
+- On Windows, fix a deadlock when the taskbar is created anew, as after a restart of the Explorer.
