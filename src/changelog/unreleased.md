@@ -74,3 +74,4 @@ changelog entry.
 - On Android, add the scancode conversion of the Japanese, browser, `Help`, `CapsLock` and `Eject` keys.
 - On macOS, fix the cursor range of `Ime::Preedit` when the text has characters outside the BMP, such as emojis.
 - On Wayland, fix a protocol error with compositors that have a `wl_surface` older than version 3.
+- On Windows, fix a leaked `HDC` on every query of a window's DPI.
