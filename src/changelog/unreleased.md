@@ -76,3 +76,4 @@ changelog entry.
 - On Wayland, fix a protocol error with compositors that have a `wl_surface` older than version 3.
 - On Windows, fix a leaked `HDC` on every query of a window's DPI.
 - On Windows, fix a deadlock when the taskbar is created anew, as after a restart of the Explorer.
+- On macOS, fix input methods that call `unmarkText` before `insertText`, or that ask for the attributes of marked text.
