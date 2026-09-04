@@ -77,3 +77,4 @@ changelog entry.
 - On Windows, fix a leaked `HDC` on every query of a window's DPI.
 - On Windows, fix a deadlock when the taskbar is created anew, as after a restart of the Explorer.
 - On macOS, fix input methods that call `unmarkText` before `insertText`, or that ask for the attributes of marked text.
+- On Wayland, let `Window::drag_window`, `drag_resize_window` and `show_window_menu` work from a touch.
