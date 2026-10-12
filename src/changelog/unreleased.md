@@ -80,3 +80,4 @@ changelog entry.
 - On Wayland, let `Window::drag_window`, `drag_resize_window` and `show_window_menu` work from a touch.
 - On Windows, fix a window that is always on top and has no decorations getting no swapchain.
 - On Windows, fix an overflow on the largest horizontal scroll.
+- On Wayland, fix the input method being lost when a seat loses one of its devices.
