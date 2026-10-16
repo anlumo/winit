@@ -602,6 +602,9 @@ declare_class!(
         #[method(mouseDown:)]
         fn mouse_down(&self, event: &NSEvent) {
             trace_scope!("mouseDown:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Pressed);
         }
@@ -609,6 +612,9 @@ declare_class!(
         #[method(mouseUp:)]
         fn mouse_up(&self, event: &NSEvent) {
             trace_scope!("mouseUp:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Released);
         }
@@ -616,6 +622,9 @@ declare_class!(
         #[method(rightMouseDown:)]
         fn right_mouse_down(&self, event: &NSEvent) {
             trace_scope!("rightMouseDown:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Pressed);
         }
@@ -623,6 +632,9 @@ declare_class!(
         #[method(rightMouseUp:)]
         fn right_mouse_up(&self, event: &NSEvent) {
             trace_scope!("rightMouseUp:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Released);
         }
@@ -630,6 +642,9 @@ declare_class!(
         #[method(otherMouseDown:)]
         fn other_mouse_down(&self, event: &NSEvent) {
             trace_scope!("otherMouseDown:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Pressed);
         }
@@ -637,6 +652,9 @@ declare_class!(
         #[method(otherMouseUp:)]
         fn other_mouse_up(&self, event: &NSEvent) {
             trace_scope!("otherMouseUp:");
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
             self.mouse_click(event, ElementState::Released);
         }
@@ -645,21 +663,33 @@ declare_class!(
 
         #[method(mouseMoved:)]
         fn mouse_moved(&self, event: &NSEvent) {
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
         }
 
         #[method(mouseDragged:)]
         fn mouse_dragged(&self, event: &NSEvent) {
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
         }
 
         #[method(rightMouseDragged:)]
         fn right_mouse_dragged(&self, event: &NSEvent) {
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
         }
 
         #[method(otherMouseDragged:)]
         fn other_mouse_dragged(&self, event: &NSEvent) {
+            if self.handle_event(event) {
+                return;
+            }
             self.mouse_motion(event);
         }
 
@@ -1099,6 +1129,11 @@ impl WinitView {
         }
 
         self.queue_event(WindowEvent::ModifiersChanged(self.ivars().modifiers.get()));
+    }
+
+    /// Returns true iff the event was consumed by the input context.
+    fn handle_event(&self, event: &NSEvent) -> bool {
+        self.inputContext().is_some_and(|input_context| unsafe { input_context.handleEvent(event) })
     }
 
     fn mouse_click(&self, event: &NSEvent, button_state: ElementState) {
