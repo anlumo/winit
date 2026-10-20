@@ -83,3 +83,4 @@ changelog entry.
 - On Wayland, fix the input method being lost when a seat loses one of its devices.
 - On Wayland, fix a panic when a window is dropped in the event handler that created it.
 - On macOS, tell the input method about mouse events, so that a click ends a composition.
+- On macOS, end the composition in the input method too when the IME is disabled.
