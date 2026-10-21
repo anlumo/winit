@@ -11,6 +11,8 @@ mod linux;
 mod macos;
 #[cfg(orbital_platform)]
 mod orbital;
+#[cfg(any(macos_platform, windows_platform, test))]
+mod text;
 #[cfg(web_platform)]
 mod web;
 #[cfg(windows_platform)]
