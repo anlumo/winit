@@ -85,3 +85,4 @@ changelog entry.
 - On macOS, tell the input method about mouse events, so that a click ends a composition.
 - On macOS, end the composition in the input method too when the IME is disabled.
 - On Windows, fix the cursor of `Ime::Preedit` after characters outside the BMP, such as emojis.
+- On macOS, take the text of the Character Viewer and other system services as `Ime::Commit`.
