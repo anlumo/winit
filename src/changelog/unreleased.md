@@ -86,3 +86,4 @@ changelog entry.
 - On macOS, end the composition in the input method too when the IME is disabled.
 - On Windows, fix the cursor of `Ime::Preedit` after characters outside the BMP, such as emojis.
 - On macOS, take the text of the Character Viewer and other system services as `Ime::Commit`.
+- On Windows, fix a white rectangle showing up in a transparent window.
