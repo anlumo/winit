@@ -205,7 +205,7 @@ impl WindowState {
             ime_purpose: ImePurpose::Normal,
             last_configure: None,
             max_inner_size: None,
-            min_inner_size: MIN_WINDOW_SIZE,
+            min_inner_size: LogicalSize::new(0, 0),
             resize_increments: None,
             pointer_constraints,
             pointers: Default::default(),
@@ -365,7 +365,8 @@ impl WindowState {
         // or states like Maximized/Tiled). Snapping in these cases (e.g. corner tiling) would
         // shrink the window below the allocated area, creating visible gaps between valid
         // windows or screen edges.
-        if (constrain || configure.is_resizing())
+        let was_resizing = self.last_configure.as_ref().is_some_and(|last| last.is_resizing());
+        if (constrain || configure.is_resizing() || was_resizing)
             && !configure.is_maximized()
             && !configure.is_fullscreen()
             && !configure.is_tiled()
@@ -375,15 +376,19 @@ impl WindowState {
                 //
                 // This ensures that we can always reach the min size and the increments are
                 // calculated from it.
-                let (delta_width, delta_height) = (
-                    new_size.width.saturating_sub(self.min_inner_size.width),
-                    new_size.height.saturating_sub(self.min_inner_size.height),
+                let increments =
+                    LogicalSize::new(increments.width.max(1), increments.height.max(1));
+                let snap = |size: u32, min: u32, increment: u32, floor: u32| {
+                    let steps = size.saturating_sub(min) / increment;
+                    let missing = floor.saturating_sub(min);
+                    let floor_steps = missing / increment + u32::from(missing % increment != 0);
+                    min + steps.max(floor_steps) * increment
+                };
+                let min = self.min_inner_size;
+                let (width, height) = (
+                    snap(new_size.width, min.width, increments.width, MIN_WINDOW_SIZE.width),
+                    snap(new_size.height, min.height, increments.height, MIN_WINDOW_SIZE.height),
                 );
-
-                let width =
-                    self.min_inner_size.width + (delta_width / increments.width) * increments.width;
-                let height = self.min_inner_size.height
-                    + (delta_height / increments.height) * increments.height;
 
                 new_size = (width, height).into();
             }
@@ -391,6 +396,11 @@ impl WindowState {
 
         let new_state = configure.state;
         let old_state = self.last_configure.as_ref().map(|configure| configure.state);
+
+        let decoration_mode_changed = self
+            .last_configure
+            .as_ref()
+            .is_some_and(|last| last.decoration_mode != configure.decoration_mode);
 
         let state_change_requires_resize = old_state
             .map(|old_state| {
@@ -405,7 +415,8 @@ impl WindowState {
         // NOTE: Set the configure before doing a resize, since we query it during it.
         self.last_configure = Some(configure);
 
-        if state_change_requires_resize || new_size != self.inner_size() {
+        if state_change_requires_resize || new_size != self.inner_size() || decoration_mode_changed
+        {
             self.resize(new_size);
             true
         } else {
@@ -564,13 +575,7 @@ impl WindowState {
         }
 
         self.resizable = resizable;
-        if resizable {
-            // Restore min/max sizes of the window.
-            self.reload_min_max_hints();
-        } else {
-            self.set_min_inner_size(Some(self.size));
-            self.set_max_inner_size(Some(self.size));
-        }
+        self.reload_min_max_hints();
 
         // Reload the state on the frame as well.
         if let Some(frame) = self.frame.as_mut() {
@@ -737,6 +742,8 @@ impl WindowState {
             // Set inner size without the borders.
             viewport.set_destination(self.size.width as _, self.size.height as _);
         }
+
+        self.reload_min_max_hints();
     }
 
     /// Get the scale factor of the window.
@@ -833,35 +840,16 @@ impl WindowState {
         });
     }
 
-    /// Set maximum inner window size.
+    /// Set minimum inner window size.
     pub fn set_min_inner_size(&mut self, size: Option<LogicalSize<u32>>) {
-        // Ensure that the window has the right minimum size.
-        let mut size = size.unwrap_or(MIN_WINDOW_SIZE);
-        size.width = size.width.max(MIN_WINDOW_SIZE.width);
-        size.height = size.height.max(MIN_WINDOW_SIZE.height);
-
-        // Add the borders.
-        let size = self
-            .frame
-            .as_ref()
-            .map(|frame| frame.add_borders(size.width, size.height).into())
-            .unwrap_or(size);
-
-        self.min_inner_size = size;
-        self.window.set_min_size(Some(size.into()));
+        self.min_inner_size = size.unwrap_or_default();
+        self.reload_min_max_hints();
     }
 
     /// Set maximum inner window size.
     pub fn set_max_inner_size(&mut self, size: Option<LogicalSize<u32>>) {
-        let size = size.map(|size| {
-            self.frame
-                .as_ref()
-                .map(|frame| frame.add_borders(size.width, size.height).into())
-                .unwrap_or(size)
-        });
-
         self.max_inner_size = size;
-        self.window.set_max_size(size.map(Into::into));
+        self.reload_min_max_hints();
     }
 
     /// Set the CSD theme.
@@ -893,8 +881,26 @@ impl WindowState {
 
     /// Reload the hints for minimum and maximum sizes.
     pub fn reload_min_max_hints(&mut self) {
-        self.set_min_inner_size(Some(self.min_inner_size));
-        self.set_max_inner_size(self.max_inner_size);
+        let (mut min, max) = if self.resizable {
+            (self.min_inner_size, self.max_inner_size)
+        } else {
+            (self.stateless_size, Some(self.stateless_size))
+        };
+
+        // Ensure that the window has the right minimum size.
+        min.width = min.width.max(MIN_WINDOW_SIZE.width);
+        min.height = min.height.max(MIN_WINDOW_SIZE.height);
+
+        // Add the borders.
+        let add_borders = |size: LogicalSize<u32>| -> LogicalSize<u32> {
+            self.frame
+                .as_ref()
+                .map(|frame| frame.add_borders(size.width, size.height).into())
+                .unwrap_or(size)
+        };
+
+        self.window.set_min_size(Some(add_borders(min).into()));
+        self.window.set_max_size(max.map(|max| add_borders(max).into()));
     }
 
     /// Set the grabbing state on the surface.
