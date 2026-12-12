@@ -89,3 +89,4 @@ changelog entry.
 - On Windows, fix a white rectangle showing up in a transparent window.
 - On Windows, take dark mode from the registry, since the undocumented function can give the wrong theme on Windows 11.
 - On Wayland, fix the minimum and maximum size and the resize increments: they are kept while the window is not resizable, leave out the title bar no more, and an increment of zero no longer panics.
+- On X11, fix a panic when the size or position of a window is asked for that the X server has already destroyed.

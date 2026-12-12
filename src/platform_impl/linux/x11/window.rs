@@ -799,7 +799,7 @@ impl UnownedWindow {
                         .expect("failed to set video mode");
                 }
 
-                let window_position = self.outer_position_physical();
+                let window_position = self.outer_position_physical()?;
                 self.shared_state_lock().restore_position = Some(window_position);
                 let monitor_origin: (i32, i32) = monitor.position().into();
                 self.set_position_inner(monitor_origin.0, monitor_origin.1)
@@ -890,7 +890,7 @@ impl UnownedWindow {
         // Check if the self is on this monitor
         let monitor = self.shared_state_lock().last_monitor.clone();
         if monitor.name == new_monitor.name {
-            let (width, height) = self.inner_size_physical();
+            let Ok((width, height)) = self.inner_size_physical() else { return };
             let (new_width, new_height) = self.adjust_for_dpi(
                 // If we couldn't determine the previous scale
                 // factor (e.g., because all monitors were closed
@@ -1159,50 +1159,40 @@ impl UnownedWindow {
         Some(self.shared_state_lock().visibility == Visibility::Yes)
     }
 
-    fn update_cached_frame_extents(&self) {
-        let extents = self.xconn.get_frame_extents_heuristic(self.xwindow, self.root);
-        self.shared_state_lock().frame_extents = Some(extents);
+    pub(crate) fn frame_extents(&self) -> Result<util::FrameExtentsHeuristic, X11Error> {
+        let mut state = self.shared_state_lock();
+        if let Some(extents) = &state.frame_extents {
+            return Ok(extents.clone());
+        }
+        let extents = self.xconn.get_frame_extents_heuristic(self.xwindow, self.root)?;
+        state.frame_extents = Some(extents.clone());
+        Ok(extents)
     }
 
     pub(crate) fn invalidate_cached_frame_extents(&self) {
         self.shared_state_lock().frame_extents.take();
     }
 
-    pub(crate) fn outer_position_physical(&self) -> (i32, i32) {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (x, y) = self.inner_position_physical();
-            extents.inner_pos_to_outer(x, y)
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_position_physical()
-        }
+    fn outer_position_physical(&self) -> Result<(i32, i32), X11Error> {
+        let extents = self.frame_extents()?;
+        let (x, y) = self.inner_position_physical()?;
+        Ok(extents.inner_pos_to_outer(x, y))
     }
 
     #[inline]
     pub fn outer_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (x, y) = self.inner_position_physical();
-            Ok(extents.inner_pos_to_outer(x, y).into())
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_position()
-        }
+        self.outer_position_physical().map(Into::into).map_err(|_| NotSupportedError::new())
     }
 
-    pub(crate) fn inner_position_physical(&self) -> (i32, i32) {
-        // This should be okay to unwrap since the only error XTranslateCoordinates can return
-        // is BadWindow, and if the window handle is bad we have bigger problems.
+    fn inner_position_physical(&self) -> Result<(i32, i32), X11Error> {
         self.xconn
             .translate_coords(self.xwindow, self.root)
             .map(|coords| (coords.dst_x.into(), coords.dst_y.into()))
-            .unwrap()
     }
 
     #[inline]
     pub fn inner_position(&self) -> Result<PhysicalPosition<i32>, NotSupportedError> {
-        Ok(self.inner_position_physical().into())
+        self.inner_position_physical().map(Into::into).map_err(|_| NotSupportedError::new())
     }
 
     pub(crate) fn set_position_inner(
@@ -1213,14 +1203,9 @@ impl UnownedWindow {
         // There are a few WMs that set client area position rather than window position, so
         // we'll translate for consistency.
         if util::wm_name_is_one_of(&["Enlightenment", "FVWM"]) {
-            let extents = self.shared_state_lock().frame_extents.clone();
-            if let Some(extents) = extents {
-                x += cast_dimension_to_hint(extents.frame_extents.left);
-                y += cast_dimension_to_hint(extents.frame_extents.top);
-            } else {
-                self.update_cached_frame_extents();
-                return self.set_position_inner(x, y);
-            }
+            let extents = self.frame_extents()?;
+            x += cast_dimension_to_hint(extents.frame_extents.left);
+            y += cast_dimension_to_hint(extents.frame_extents.top);
         }
 
         self.xconn
@@ -1239,30 +1224,23 @@ impl UnownedWindow {
         self.set_position_physical(x, y);
     }
 
-    pub(crate) fn inner_size_physical(&self) -> (u32, u32) {
-        // This should be okay to unwrap since the only error XGetGeometry can return
-        // is BadWindow, and if the window handle is bad we have bigger problems.
-        self.xconn
-            .get_geometry(self.xwindow)
-            .map(|geo| (geo.width.into(), geo.height.into()))
-            .unwrap()
+    fn inner_size_physical(&self) -> Result<(u32, u32), X11Error> {
+        self.xconn.get_geometry(self.xwindow).map(|geo| (geo.width.into(), geo.height.into()))
     }
 
     #[inline]
     pub fn inner_size(&self) -> PhysicalSize<u32> {
-        self.inner_size_physical().into()
+        self.inner_size_physical().unwrap_or_default().into()
     }
 
     #[inline]
     pub fn outer_size(&self) -> PhysicalSize<u32> {
-        let extents = self.shared_state_lock().frame_extents.clone();
-        if let Some(extents) = extents {
-            let (width, height) = self.inner_size_physical();
-            extents.inner_size_to_outer(width, height).into()
-        } else {
-            self.update_cached_frame_extents();
-            self.outer_size()
-        }
+        let Ok(extents) = self.frame_extents() else { return PhysicalSize::default() };
+        // The window can disappear even when we have cached its frame.
+        let Ok((width, height)) = self.inner_size_physical() else {
+            return PhysicalSize::default();
+        };
+        extents.inner_size_to_outer(width, height).into()
     }
 
     pub(crate) fn request_inner_size_physical(&self, width: u32, height: u32) {
