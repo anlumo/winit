@@ -92,3 +92,4 @@ changelog entry.
 - On X11, fix a panic when the size or position of a window is asked for that the X server has already destroyed.
 - On Windows, fix the event loop losing its wake-ups when another program sends `WM_CLOSE` to all of the application's windows.
 - On X11, cancel the composition on Escape instead of committing a control character.
+- On Windows, fix a panic on a dead key whose key press was already sent.
