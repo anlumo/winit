@@ -989,18 +989,20 @@ impl EventProcessor {
             wt.ime.as_ref().and_then(|ime| ime.borrow().get_context(window as XWindow))
         {
             let written = wt.xconn.lookup_utf8(ic, xev);
-            if !written.is_empty() {
-                let event = Event::WindowEvent {
-                    window_id,
-                    event: WindowEvent::Ime(Ime::Preedit(String::new(), None)),
-                };
-                callback(&self.target, event);
+            let preedit = WindowEvent::Ime(Ime::Preedit(String::new(), None));
+            let commit = match composing_key_action(written) {
+                ComposingKeyAction::Commit(text) => Some(WindowEvent::Ime(Ime::Commit(text))),
+                ComposingKeyAction::Cancel => {
+                    wt.xconn.reset_ic(ic);
+                    None
+                },
+                ComposingKeyAction::Ignore => return,
+            };
 
-                let event =
-                    Event::WindowEvent { window_id, event: WindowEvent::Ime(Ime::Commit(written)) };
-
-                self.is_composing = false;
-                callback(&self.target, event);
+            callback(&self.target, Event::WindowEvent { window_id, event: preedit });
+            self.is_composing = false;
+            if let Some(event) = commit {
+                callback(&self.target, Event::WindowEvent { window_id, event });
             }
         }
     }
@@ -1877,4 +1879,48 @@ fn is_first_touch(first: &mut Option<u64>, num: &mut u32, id: u64, phase: TouchP
     }
 
     *first == Some(id)
+}
+
+/// What to do with a key press that reaches us during a composition.
+#[derive(Debug, PartialEq, Eq)]
+enum ComposingKeyAction {
+    /// Commit the text the input method sent.
+    Commit(String),
+    /// Cancel the composition.
+    Cancel,
+    /// The key press has no text to commit.
+    Ignore,
+}
+
+/// Decide what to do with the `text` that `Xutf8LookupString` returned for a key press during a
+/// composition.
+///
+/// The text is a commit of the input method, unless the input method returned the key press
+/// unhandled. Keys such as Escape or Backspace then give a control character, which is not text.
+/// On a returned Escape, the input method leaves it to the client to cancel the composition.
+fn composing_key_action(text: String) -> ComposingKeyAction {
+    match text.chars().next() {
+        None => ComposingKeyAction::Ignore,
+        Some('\u{1b}') => ComposingKeyAction::Cancel,
+        Some(first) if first.is_control() => ComposingKeyAction::Ignore,
+        Some(_) => ComposingKeyAction::Commit(text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_character_is_not_committed() {
+        let action = |text: &str| composing_key_action(text.to_owned());
+        let commit = |text: &str| ComposingKeyAction::Commit(text.to_owned());
+
+        assert_eq!(action(""), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{8}"), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{7f}"), ComposingKeyAction::Ignore);
+        assert_eq!(action("\u{1b}"), ComposingKeyAction::Cancel);
+        assert_eq!(action("a"), commit("a"));
+        assert_eq!(action("日本\n語"), commit("日本\n語"));
+    }
 }
