@@ -554,6 +554,10 @@ impl Window {
         let data = XdgActivationTokenData::Obtain((self.window_id, serial));
         let xdg_activation_token = xdg_activation.get_activation_token(&self.queue_handle, data);
         xdg_activation_token.set_surface(self.surface());
+        let input_serial = self.window_state.lock().unwrap().last_input.clone();
+        if let Some((seat, input_serial)) = input_serial {
+            xdg_activation_token.set_serial(input_serial, &seat);
+        }
         xdg_activation_token.commit();
 
         Ok(serial)

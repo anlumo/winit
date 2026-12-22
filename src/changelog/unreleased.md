@@ -93,3 +93,4 @@ changelog entry.
 - On Windows, fix the event loop losing its wake-ups when another program sends `WM_CLOSE` to all of the application's windows.
 - On X11, cancel the composition on Escape instead of committing a control character.
 - On Windows, fix a panic on a dead key whose key press was already sent.
+- On Wayland, send the serial of the latest input with the request for an activation token, so that the compositor honors the token.

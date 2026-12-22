@@ -131,7 +131,14 @@ impl Dispatch<WlKeyboard, KeyboardData, WinitState> for WinitState {
                     state.events_sink.push_window_event(WindowEvent::Focused(false), window_id);
                 }
             },
-            WlKeyboardEvent::Key { key, state: WEnum::Value(WlKeyState::Pressed), .. } => {
+            WlKeyboardEvent::Key {
+                serial, key, state: WEnum::Value(WlKeyState::Pressed), ..
+            } => {
+                let window_id = *data.window_id.lock().unwrap();
+                let windows = state.windows.get_mut();
+                if let Some(window) = window_id.and_then(|id| windows.get(&id)) {
+                    window.lock().unwrap().last_input = Some((data.seat.clone(), serial));
+                }
                 let key = key + 8;
 
                 key_input(
