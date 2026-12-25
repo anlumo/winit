@@ -64,58 +64,63 @@ pub(crate) fn default_cursor() -> Retained<NSCursor> {
     NSCursor::arrowCursor()
 }
 
-unsafe fn try_cursor_from_selector(sel: Sel) -> Option<Retained<NSCursor>> {
+/// A cursor that AppKit has had only since macOS 15, by the selector of its public class property.
+fn cursor_since_macos_15(sel: Sel) -> Option<Retained<NSCursor>> {
     let cls = NSCursor::class();
-    if msg_send![cls, respondsToSelector: sel] {
-        let cursor: Retained<NSCursor> = unsafe { msg_send_id![cls, performSelector: sel] };
-        Some(cursor)
-    } else {
-        tracing::warn!("cursor `{sel}` appears to be invalid");
-        None
+    // SAFETY: The selectors passed here are those of properties returning a `NSCursor`.
+    unsafe {
+        let known: bool = msg_send![cls, respondsToSelector: sel];
+        known.then(|| msg_send_id![cls, performSelector: sel])
     }
 }
 
-macro_rules! def_undocumented_cursor {
-    {$(
-        $(#[$($m:meta)*])*
-        fn $name:ident();
-    )*} => {$(
-        $(#[$($m)*])*
-        #[allow(non_snake_case)]
-        fn $name() -> Retained<NSCursor> {
-            unsafe { try_cursor_from_selector(sel!($name)).unwrap_or_else(|| default_cursor()) }
-        }
-    )*};
+/// `NSCursorFrameResizePosition`; a corner is two edges.
+mod frame {
+    pub const TOP: usize = 1 << 0;
+    pub const LEFT: usize = 1 << 1;
+    pub const BOTTOM: usize = 1 << 2;
+    pub const RIGHT: usize = 1 << 3;
 }
 
-def_undocumented_cursor!(
-    // Undocumented cursors: https://stackoverflow.com/a/46635398/5435443
-    fn _helpCursor();
-    fn _zoomInCursor();
-    fn _zoomOutCursor();
-    fn _windowResizeNorthEastCursor();
-    fn _windowResizeNorthWestCursor();
-    fn _windowResizeSouthEastCursor();
-    fn _windowResizeSouthWestCursor();
-    fn _windowResizeNorthEastSouthWestCursor();
-    fn _windowResizeNorthWestSouthEastCursor();
+/// The cursor for resizing a window by one of its corners: AppKit's own since macOS 15, and
+/// `artwork` before that, when it had none that is public.
+///
+/// `both_ways` is whether it has two arrows. (`false` is an arrow pointing outwards.)
+fn corner_cursor(position: usize, both_ways: bool, artwork: &NSString) -> Retained<NSCursor> {
+    const OUTWARD: usize = 1 << 1;
+    const ALL: usize = 1 << 0 | OUTWARD;
 
-    // While these two are available, the former just loads a white arrow,
-    // and the latter loads an ugly deflated beachball!
-    // pub fn _moveCursor();
-    // pub fn _waitCursor();
+    let cls = NSCursor::class();
+    let sel = sel!(frameResizeCursorFromPosition:inDirections:);
+    let directions = if both_ways { ALL } else { OUTWARD };
+    // SAFETY: The method takes two `NSUInteger` enums, and returns a non-null cursor.
+    unsafe {
+        if msg_send![cls, respondsToSelector: sel] {
+            return msg_send_id![
+                cls,
+                frameResizeCursorFromPosition: position,
+                inDirections: directions,
+            ];
+        }
+    }
+    system_artwork(artwork)
+}
 
-    // An even more undocumented cursor...
-    // https://bugs.eclipse.org/bugs/show_bug.cgi?id=522349
-    fn busyButClickableCursor();
-);
+/// A cursor that AppKit does not offer, from the pictures that come with macOS, or the arrow.
+///
+/// They fit the style of the native cursors, and will seem completely standard to macOS users.
+///
+/// Note that loading `busybutclickable` with this code won't animate the frames; instead you'll
+/// just get them all in a column.
+fn system_artwork(name: &NSString) -> Retained<NSCursor> {
+    // These are files and not an API, so a macOS without them has to be survived.
+    unsafe { load_system_artwork(name) }.unwrap_or_else(|| {
+        tracing::warn!("macOS has no picture for the cursor `{name}`");
+        default_cursor()
+    })
+}
 
-// Note that loading `busybutclickable` with this code won't animate
-// the frames; instead you'll just get them all in a column.
-unsafe fn load_webkit_cursor(name: &NSString) -> Retained<NSCursor> {
-    // Snatch a cursor from WebKit; They fit the style of the native
-    // cursors, and will seem completely standard to macOS users.
-    //
+unsafe fn load_system_artwork(name: &NSString) -> Option<Retained<NSCursor>> {
     // https://stackoverflow.com/a/21786835/5435443
     let root = ns_string!(
         "/System/Library/Frameworks/ApplicationServices.framework/Versions/A/Frameworks/\
@@ -124,16 +129,17 @@ unsafe fn load_webkit_cursor(name: &NSString) -> Retained<NSCursor> {
     let cursor_path = root.stringByAppendingPathComponent(name);
 
     let pdf_path = cursor_path.stringByAppendingPathComponent(ns_string!("cursor.pdf"));
-    let image = NSImage::initByReferencingFile(NSImage::alloc(), &pdf_path).unwrap();
+    let image = unsafe { NSImage::initWithContentsOfFile(NSImage::alloc(), &pdf_path) }?;
 
     // TODO: Handle PLists better
     let info_path = cursor_path.stringByAppendingPathComponent(ns_string!("info.plist"));
-    let info: Retained<NSDictionary<NSObject, NSObject>> = unsafe {
+    let info: Option<Retained<NSDictionary<NSObject, NSObject>>> = unsafe {
         msg_send_id![
             <NSDictionary<NSObject, NSObject>>::class(),
             dictionaryWithContentsOfFile: &*info_path,
         ]
     };
+    let info = info?;
     let mut x = 0.0;
     if let Some(n) = info.get(&*ns_string!("hotx")) {
         if n.is_kind_of::<NSNumber>() {
@@ -143,7 +149,7 @@ unsafe fn load_webkit_cursor(name: &NSString) -> Retained<NSCursor> {
         }
     }
     let mut y = 0.0;
-    if let Some(n) = info.get(&*ns_string!("hotx")) {
+    if let Some(n) = info.get(&*ns_string!("hoty")) {
         if n.is_kind_of::<NSNumber>() {
             let ptr: *const NSObject = n;
             let ptr: *const NSNumber = ptr.cast();
@@ -152,15 +158,7 @@ unsafe fn load_webkit_cursor(name: &NSString) -> Retained<NSCursor> {
     }
 
     let hotspot = NSPoint::new(x, y);
-    NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, hotspot)
-}
-
-fn webkit_move() -> Retained<NSCursor> {
-    unsafe { load_webkit_cursor(ns_string!("move")) }
-}
-
-fn webkit_cell() -> Retained<NSCursor> {
-    unsafe { load_webkit_cursor(ns_string!("cell")) }
+    Some(NSCursor::initWithImage_hotSpot(NSCursor::alloc(), &image, hotspot))
 }
 
 pub(crate) fn invisible_cursor() -> Retained<NSCursor> {
@@ -204,22 +202,39 @@ pub(crate) fn cursor_from_icon(icon: CursorIcon) -> Retained<NSCursor> {
         CursorIcon::NResize => NSCursor::resizeUpCursor(),
         CursorIcon::WResize => NSCursor::resizeLeftCursor(),
         CursorIcon::SResize => NSCursor::resizeDownCursor(),
-        CursorIcon::EwResize | CursorIcon::ColResize => NSCursor::resizeLeftRightCursor(),
-        CursorIcon::NsResize | CursorIcon::RowResize => NSCursor::resizeUpDownCursor(),
-        CursorIcon::Help => _helpCursor(),
-        CursorIcon::ZoomIn => _zoomInCursor(),
-        CursorIcon::ZoomOut => _zoomOutCursor(),
-        CursorIcon::NeResize => _windowResizeNorthEastCursor(),
-        CursorIcon::NwResize => _windowResizeNorthWestCursor(),
-        CursorIcon::SeResize => _windowResizeSouthEastCursor(),
-        CursorIcon::SwResize => _windowResizeSouthWestCursor(),
-        CursorIcon::NeswResize => _windowResizeNorthEastSouthWestCursor(),
-        CursorIcon::NwseResize => _windowResizeNorthWestSouthEastCursor(),
-        // This is the wrong semantics for `Wait`, but it's the same as
-        // what's used in Safari and Chrome.
-        CursorIcon::Wait | CursorIcon::Progress => busyButClickableCursor(),
-        CursorIcon::Move | CursorIcon::AllScroll => webkit_move(),
-        CursorIcon::Cell => webkit_cell(),
+        CursorIcon::EwResize => NSCursor::resizeLeftRightCursor(),
+        CursorIcon::NsResize => NSCursor::resizeUpDownCursor(),
+        CursorIcon::ColResize => cursor_since_macos_15(sel!(columnResizeCursor))
+            .unwrap_or_else(NSCursor::resizeLeftRightCursor),
+        CursorIcon::RowResize => cursor_since_macos_15(sel!(rowResizeCursor))
+            .unwrap_or_else(NSCursor::resizeUpDownCursor),
+        CursorIcon::NeResize => {
+            corner_cursor(frame::TOP | frame::RIGHT, false, ns_string!("resizenortheast"))
+        },
+        CursorIcon::NwResize => {
+            corner_cursor(frame::TOP | frame::LEFT, false, ns_string!("resizenorthwest"))
+        },
+        CursorIcon::SeResize => {
+            corner_cursor(frame::BOTTOM | frame::RIGHT, false, ns_string!("resizesoutheast"))
+        },
+        CursorIcon::SwResize => {
+            corner_cursor(frame::BOTTOM | frame::LEFT, false, ns_string!("resizesouthwest"))
+        },
+        CursorIcon::NeswResize => {
+            corner_cursor(frame::TOP | frame::RIGHT, true, ns_string!("resizenortheastsouthwest"))
+        },
+        CursorIcon::NwseResize => {
+            corner_cursor(frame::TOP | frame::LEFT, true, ns_string!("resizenorthwestsoutheast"))
+        },
+        CursorIcon::ZoomIn => cursor_since_macos_15(sel!(zoomInCursor))
+            .unwrap_or_else(|| system_artwork(ns_string!("zoomin"))),
+        CursorIcon::ZoomOut => cursor_since_macos_15(sel!(zoomOutCursor))
+            .unwrap_or_else(|| system_artwork(ns_string!("zoomout"))),
+        CursorIcon::Help => system_artwork(ns_string!("help")),
+        CursorIcon::Move | CursorIcon::AllScroll => system_artwork(ns_string!("move")),
+        CursorIcon::Cell => system_artwork(ns_string!("cell")),
+        // `Wait` and `Progress` are among the rest: AppKit has no public cursor for either, and
+        // shows the beach ball by itself when the application does not answer.
         _ => default_cursor(),
     }
 }

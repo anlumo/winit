@@ -49,3 +49,11 @@ changelog entry.
 
 - On macOS, keep Ctrl-Tab and Cmd-Tab with the public `performKeyEquivalent:` instead of the private
   `_wantsKeyDownForEvent:`.
+- On macOS, use the public cursors of macOS 15 for `CursorIcon::ZoomIn`, `ZoomOut`, `ColResize`,
+  `RowResize` and the resizing of corners, and the system's pictures where there is none, instead of
+  private methods of `NSCursor`. `CursorIcon::Wait` and `Progress` are now the arrow.
+
+### Fixed
+
+- On macOS, fix the hot spot of `CursorIcon::Move`, `AllScroll` and `Cell`, whose y was their x.
+- On macOS, no longer panic when the system has no picture for a cursor.
