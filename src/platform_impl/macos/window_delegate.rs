@@ -27,6 +27,7 @@ use objc2_foundation::{
 use tracing::{trace, warn};
 
 use super::app_state::ApplicationDelegate;
+use super::blur::BlurView;
 use super::cursor::cursor_from_icon;
 use super::monitor::{self, flip_window_screen_coordinates, get_display_id};
 use super::observer::RunLoop;
@@ -84,6 +85,9 @@ pub(crate) struct State {
     app_delegate: Retained<ApplicationDelegate>,
 
     window: Retained<WinitWindow>,
+
+    /// In the window while its background is blurred.
+    blur_view: RefCell<Option<Retained<BlurView>>>,
 
     // During `windowDidResize`, we use this to only send Moved if the position changed.
     //
@@ -720,6 +724,7 @@ impl WindowDelegate {
         let delegate = mtm.alloc().set_ivars(State {
             app_delegate: app_delegate.retain(),
             window: window.retain(),
+            blur_view: RefCell::new(None),
             previous_position: Cell::new(flip_window_screen_coordinates(window.frame())),
             previous_scale_factor: Cell::new(scale_factor),
             resize_increments: Cell::new(resize_increments),
@@ -888,16 +893,13 @@ impl WindowDelegate {
     }
 
     pub fn set_blur(&self, blur: bool) {
-        // NOTE: in general we want to specify the blur radius, but the choice of 80
-        // should be a reasonable default.
-        let radius = if blur { 80 } else { 0 };
-        let window_number = unsafe { self.window().windowNumber() };
-        unsafe {
-            ffi::CGSSetWindowBackgroundBlurRadius(
-                ffi::CGSMainConnectionID(),
-                window_number,
-                radius,
-            );
+        let mut blur_view = self.ivars().blur_view.borrow_mut();
+        if !blur {
+            if let Some(blur_view) = blur_view.take() {
+                unsafe { blur_view.removeFromSuperview() };
+            }
+        } else if blur_view.is_none() {
+            *blur_view = Some(BlurView::add_to(&self.view(), MainThreadMarker::from(self)));
         }
     }
 

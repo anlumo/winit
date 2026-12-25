@@ -52,6 +52,10 @@ changelog entry.
 - On macOS, use the public cursors of macOS 15 for `CursorIcon::ZoomIn`, `ZoomOut`, `ColResize`,
   `RowResize` and the resizing of corners, and the system's pictures where there is none, instead of
   private methods of `NSCursor`. `CursorIcon::Wait` and `Progress` are now the arrow.
+- On macOS, blur the background with `NSVisualEffectView` instead of the private
+  `CGSSetWindowBackgroundBlurRadius`, for which the Mac App Store refuses an application that has it,
+  called or not. It is the system's material now, with a tint that follows the theme, and no longer
+  a plain blur.
 
 ### Fixed
 

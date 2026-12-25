@@ -172,6 +172,7 @@ features = [
     "NSTextInputClient",
     "NSTextInputContext",
     "NSView",
+    "NSVisualEffectView",
     "NSWindow",
     "NSWindowScripting",
     "NSWindowTabGroup",
