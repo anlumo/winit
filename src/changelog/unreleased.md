@@ -44,3 +44,8 @@ changelog entry.
 
 - On Wayland, emit `WindowEvent::Occluded` when the compositor suspends or resumes the window
   (xdg-shell v6 `suspended` state).
+
+### Changed
+
+- On macOS, keep Ctrl-Tab and Cmd-Tab with the public `performKeyEquivalent:` instead of the private
+  `_wantsKeyDownForEvent:`.

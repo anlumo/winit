@@ -5,10 +5,10 @@ use std::ptr;
 
 use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{declare_class, msg_send_id, mutability, sel, ClassType, DeclaredClass};
+use objc2::{declare_class, msg_send, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
-    NSApplication, NSCursor, NSEvent, NSEventPhase, NSResponder, NSTextInputClient,
-    NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
+    NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSResponder,
+    NSTextInputClient, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSCopying,
@@ -766,13 +766,17 @@ declare_class!(
             });
         }
 
-        // Allows us to receive Ctrl-Tab and Ctrl-Esc.
-        // Note that this *doesn't* help with any missing Cmd inputs.
-        // https://github.com/chromium/chromium/blob/a86a8a6bcfa438fa3ac2eba6f02b3ad1f8e0756f/ui/views/cocoa/bridged_content_view.mm#L816
-        #[method(_wantsKeyDownForEvent:)]
-        fn wants_key_down_for_event(&self, _event: &NSEvent) -> bool {
-            trace_scope!("_wantsKeyDownForEvent:");
-            true
+        // Allows us to receive Ctrl-Tab and Cmd-Tab, which `NSWindow` otherwise takes for moving
+        // between its key views and never sends as a `keyDown:`. Every other key arrives anyway.
+        //
+        // Key equivalents are offered to the views of the key window before that, so this is the
+        // public way in. (Overriding the private `_wantsKeyDownForEvent:` is the other one, and
+        // private API is not allowed in the Mac App Store.)
+        #[method(performKeyEquivalent:)]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            trace_scope!("performKeyEquivalent:");
+            let handled: bool = unsafe { msg_send![super(self), performKeyEquivalent: event] };
+            handled || self.take_tab(event)
         }
 
         #[method(acceptsFirstMouse:)]
@@ -824,6 +828,34 @@ impl WinitView {
         *this.ivars().input_source.borrow_mut() = this.current_input_source();
 
         this
+    }
+
+    /// The part of `performKeyEquivalent:` that is Winit's: whether `event` was a Tab that this
+    /// view has now had as a `keyDown:`.
+    fn take_tab(&self, event: &NSEvent) -> bool {
+        const TAB: u16 = 0x30;
+
+        let is_modified_tab = unsafe { event.r#type() } == NSEventType::KeyDown
+            && unsafe { event.keyCode() } == TAB
+            && unsafe { event.modifierFlags() }.intersects(
+                NSEventModifierFlags::NSEventModifierFlagControl
+                    | NSEventModifierFlags::NSEventModifierFlagCommand,
+            );
+        // Every view in the window is asked, also when another one has the focus.
+        let focused = self.window().firstResponder().is_some_and(|first| *first == ***self);
+        if !is_modified_tab || !focused {
+            return false;
+        }
+
+        // The menu is asked only after the views, and an item such as "Show Next Tab" goes before
+        // the application.
+        let app = NSApplication::sharedApplication(MainThreadMarker::from(self));
+        let in_menu = unsafe { app.mainMenu() }
+            .is_some_and(|menu| unsafe { menu.performKeyEquivalent(event) });
+        if !in_menu {
+            unsafe { self.keyDown(event) };
+        }
+        true
     }
 
     fn window(&self) -> Retained<WinitWindow> {
