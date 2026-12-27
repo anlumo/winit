@@ -3,6 +3,7 @@ use std::collections::{HashMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
 use std::slice;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use x11_dl::xinput2::{
     self, XIDeviceEvent, XIEnterEvent, XIFocusInEvent, XIFocusOutEvent, XIHierarchyEvent,
@@ -29,6 +30,7 @@ use crate::keyboard::ModifiersState;
 use crate::platform_impl::common::xkb::{self, XkbState};
 use crate::platform_impl::platform::common::xkb::Context;
 use crate::platform_impl::platform::x11::ime::{ImeEvent, ImeEventReceiver, ImeRequest};
+use crate::platform_impl::platform::x11::ime_order::ImeOrder;
 use crate::platform_impl::platform::x11::ActiveEventLoop;
 use crate::platform_impl::platform::ActiveEventLoop as PlatformActiveEventLoop;
 use crate::platform_impl::x11::atoms::*;
@@ -72,6 +74,10 @@ pub struct EventProcessor {
     pub xfiltered_modifiers: VecDeque<u8>,
     pub xmodmap: util::ModifierKeymap,
     pub is_composing: bool,
+    /// Clicks and changes of the focus that wait for keys the input method still has.
+    pub ime_order: ImeOrder<GenericEventCookie>,
+    /// The request that waits for them too, as all those behind it do.
+    pub ime_request: Option<ImeRequest>,
 }
 
 impl EventProcessor {
@@ -81,10 +87,34 @@ impl EventProcessor {
     {
         self.process_xevent(xev, &mut callback);
 
+        self.settle_ime(&mut callback);
+    }
+
+    /// Process what the input method has for the application, and the events and requests that
+    /// waited for it. Each can make the other ready: a new input context gives up the keys that a
+    /// click waits for, and the application can ask for one on that click.
+    fn settle_ime<T: 'static, F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        loop {
+            self.process_ime(&mut callback);
+            if !self.release_held_events(&mut callback) {
+                break;
+            }
+        }
+    }
+
+    fn process_ime<T: 'static, F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
         let window_target = Self::window_target_mut(&mut self.target);
 
         // Handle IME requests.
-        while let Ok(request) = self.ime_receiver.try_recv() {
+        while let Some(request) =
+            self.ime_request.take().or_else(|| self.ime_receiver.try_recv().ok())
+        {
             let ime = match window_target.ime.as_mut() {
                 Some(ime) => ime,
                 None => continue,
@@ -95,7 +125,17 @@ impl EventProcessor {
                     ime.send_xim_spot(window_id, x, y);
                 },
                 ImeRequest::Allow(window_id, allowed) => {
+                    let has_keys = self.active_window == Some(window_id as xproto::Window)
+                        && ime.is_ime_allowed(window_id) != allowed;
+                    // A composition has to end at once, whatever becomes of the keys.
+                    if has_keys && !self.is_composing && !self.ime_order.may_switch(Instant::now())
+                    {
+                        self.ime_request = Some(request);
+                        break;
+                    }
+
                     ime.set_ime_allowed(window_id, allowed);
+                    self.ime_order.switched(has_keys);
                 },
             }
         }
@@ -110,6 +150,7 @@ impl EventProcessor {
                     WindowEvent::Ime(Ime::Preedit("".to_owned(), None))
                 },
                 ImeEvent::Update(text, position) if self.is_composing => {
+                    self.ime_order.text_delivered(Instant::now());
                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
                 },
                 ImeEvent::End => {
@@ -126,6 +167,36 @@ impl EventProcessor {
 
             callback(&self.target, Event::WindowEvent { window_id, event });
         }
+    }
+
+    /// Process the events that no longer have to wait for the input method, and tell whether there
+    /// were any.
+    fn release_held_events<T: 'static, F>(&mut self, mut callback: F) -> bool
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let mut released = false;
+        while let Some(xev) = self.ime_order.pop_ready() {
+            self.xinput2_event(xev, &mut callback);
+            released = true;
+        }
+
+        // The events came with the modifiers of their own time, and those may have changed since.
+        if let Some(window) = self.active_window.filter(|_| released) {
+            self.update_mods_from_query(mkwid(window), false, &mut callback);
+        }
+
+        released
+    }
+
+    /// Process the events that waited too long for the input method. This has to come after all
+    /// that is in the queue, where its answers could be.
+    pub fn expire_held_events<T: 'static, F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        self.ime_order.expire(Instant::now());
+        self.settle_ime(&mut callback);
     }
 
     /// XFilterEvent tells us when an event has been discarded by the input method.
@@ -164,6 +235,11 @@ impl EventProcessor {
             let filtered = forward_to_ime && self.filter_event(xev);
             if filtered {
                 let xev: &XKeyEvent = xev.as_ref();
+                self.ime_order.key_filtered(
+                    xev.keycode,
+                    event_type == xlib::KeyPress,
+                    Instant::now(),
+                );
                 if self.xmodmap.is_modifier(xev.keycode as u8) {
                     // Don't grow the buffer past the `MAX_MOD_REPLAY_LEN`. This could happen
                     // when the modifiers are consumed entirely.
@@ -190,7 +266,12 @@ impl EventProcessor {
             xlib::ConfigureNotify => self.configure_notify(xev.as_ref(), &mut callback),
             xlib::ReparentNotify => self.reparent_notify(xev.as_ref()),
             xlib::MapNotify => self.map_notify(xev.as_ref(), &mut callback),
-            xlib::DestroyNotify => self.destroy_notify(xev.as_ref(), &mut callback),
+            xlib::DestroyNotify => {
+                // What is held could be for this window.
+                self.ime_order.give_up();
+                self.release_held_events(&mut callback);
+                self.destroy_notify(xev.as_ref(), &mut callback)
+            },
             xlib::PropertyNotify => self.property_notify(xev.as_ref(), &mut callback),
             xlib::VisibilityNotify => self.visibility_notify(xev.as_ref(), &mut callback),
             xlib::Expose => self.expose(xev.as_ref(), &mut callback),
@@ -202,7 +283,22 @@ impl EventProcessor {
                     ElementState::Released
                 };
 
+                let keycode = AsRef::<XKeyEvent>::as_ref(xev).keycode;
+                let pressed = state == ElementState::Pressed;
+                // A keycode of zero is text that the input method commits.
+                if keycode != 0 {
+                    self.ime_order.key_returned(keycode, pressed);
+                    self.release_held_events(&mut callback);
+                }
+
                 self.xinput_key_input(xev.as_mut(), state, &mut callback);
+
+                if keycode != 0 {
+                    self.ime_order.key_delivered(keycode, pressed, Instant::now());
+                } else {
+                    self.ime_order.text_delivered(Instant::now());
+                }
+                self.release_held_events(&mut callback);
             },
             xlib::GenericEvent => {
                 let wt = Self::window_target(&self.target);
@@ -212,98 +308,30 @@ impl EventProcessor {
                         _ => return,
                     };
 
-                let evtype = xev.evtype();
-
-                match evtype {
-                    ty @ xinput2::XI_ButtonPress | ty @ xinput2::XI_ButtonRelease => {
-                        let state = if ty == xinput2::XI_ButtonPress {
-                            ElementState::Pressed
-                        } else {
-                            ElementState::Released
-                        };
-
+                // Whether the event says where the keys go, and whether it is one of the pointer's
+                // or the focus's, which have to keep their order.
+                let (starts, ordered) = match xev.evtype() {
+                    xinput2::XI_ButtonPress => {
                         let xev: &XIDeviceEvent = unsafe { xev.as_event() };
-                        self.update_mods_from_xinput2_event(
-                            &xev.mods,
-                            &xev.group,
-                            false,
-                            &mut callback,
-                        );
-                        self.xinput2_button_input(xev, state, &mut callback);
+                        // Not the buttons of the wheel.
+                        (!(4..=7).contains(&xev.detail), true)
                     },
-                    xinput2::XI_Motion => {
-                        let xev: &XIDeviceEvent = unsafe { xev.as_event() };
-                        self.update_mods_from_xinput2_event(
-                            &xev.mods,
-                            &xev.group,
-                            false,
-                            &mut callback,
-                        );
-                        self.xinput2_mouse_motion(xev, &mut callback);
+                    xinput2::XI_FocusIn | xinput2::XI_FocusOut | xinput2::XI_TouchBegin => {
+                        (true, true)
                     },
-                    xinput2::XI_Enter => {
-                        let xev: &XIEnterEvent = unsafe { xev.as_event() };
-                        self.xinput2_mouse_enter(xev, &mut callback);
-                    },
-                    xinput2::XI_Leave => {
-                        let xev: &XILeaveEvent = unsafe { xev.as_event() };
-                        self.update_mods_from_xinput2_event(
-                            &xev.mods,
-                            &xev.group,
-                            false,
-                            &mut callback,
-                        );
-                        self.xinput2_mouse_left(xev, &mut callback);
-                    },
-                    xinput2::XI_FocusIn => {
-                        let xev: &XIFocusInEvent = unsafe { xev.as_event() };
-                        self.xinput2_focused(xev, &mut callback);
-                    },
-                    xinput2::XI_FocusOut => {
-                        let xev: &XIFocusOutEvent = unsafe { xev.as_event() };
-                        self.xinput2_unfocused(xev, &mut callback);
-                    },
-                    xinput2::XI_TouchBegin | xinput2::XI_TouchUpdate | xinput2::XI_TouchEnd => {
-                        let phase = match evtype {
-                            xinput2::XI_TouchBegin => TouchPhase::Started,
-                            xinput2::XI_TouchUpdate => TouchPhase::Moved,
-                            xinput2::XI_TouchEnd => TouchPhase::Ended,
-                            _ => unreachable!(),
-                        };
+                    xinput2::XI_ButtonRelease
+                    | xinput2::XI_Motion
+                    | xinput2::XI_Enter
+                    | xinput2::XI_Leave
+                    | xinput2::XI_TouchUpdate
+                    | xinput2::XI_TouchEnd => (false, true),
+                    _ => (false, false),
+                };
 
-                        let xev: &XIDeviceEvent = unsafe { xev.as_event() };
-                        self.xinput2_touch(xev, phase, &mut callback);
-                    },
-                    xinput2::XI_RawButtonPress | xinput2::XI_RawButtonRelease => {
-                        let state = match evtype {
-                            xinput2::XI_RawButtonPress => ElementState::Pressed,
-                            xinput2::XI_RawButtonRelease => ElementState::Released,
-                            _ => unreachable!(),
-                        };
-
-                        let xev: &XIRawEvent = unsafe { xev.as_event() };
-                        self.xinput2_raw_button_input(xev, state, &mut callback);
-                    },
-                    xinput2::XI_RawMotion => {
-                        let xev: &XIRawEvent = unsafe { xev.as_event() };
-                        self.xinput2_raw_mouse_motion(xev, &mut callback);
-                    },
-                    xinput2::XI_RawKeyPress | xinput2::XI_RawKeyRelease => {
-                        let state = match evtype {
-                            xinput2::XI_RawKeyPress => ElementState::Pressed,
-                            xinput2::XI_RawKeyRelease => ElementState::Released,
-                            _ => unreachable!(),
-                        };
-
-                        let xev: &xinput2::XIRawEvent = unsafe { xev.as_event() };
-                        self.xinput2_raw_key_input(xev, state, &mut callback);
-                    },
-
-                    xinput2::XI_HierarchyChanged => {
-                        let xev: &XIHierarchyEvent = unsafe { xev.as_event() };
-                        self.xinput2_hierarchy_changed(xev, &mut callback);
-                    },
-                    _ => {},
+                if ordered && self.ime_order.must_hold(starts) {
+                    self.ime_order.hold(xev);
+                } else {
+                    self.xinput2_event(xev, &mut callback);
                 }
             },
             _ => {
@@ -315,6 +343,90 @@ impl EventProcessor {
                     self.process_dpi_change(&mut callback);
                 }
             },
+        }
+    }
+
+    fn xinput2_event<T: 'static, F>(&mut self, xev: GenericEventCookie, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let evtype = xev.evtype();
+
+        match evtype {
+            ty @ xinput2::XI_ButtonPress | ty @ xinput2::XI_ButtonRelease => {
+                let state = if ty == xinput2::XI_ButtonPress {
+                    ElementState::Pressed
+                } else {
+                    ElementState::Released
+                };
+
+                let xev: &XIDeviceEvent = unsafe { xev.as_event() };
+                self.update_mods_from_xinput2_event(&xev.mods, &xev.group, false, &mut callback);
+                self.xinput2_button_input(xev, state, &mut callback);
+            },
+            xinput2::XI_Motion => {
+                let xev: &XIDeviceEvent = unsafe { xev.as_event() };
+                self.update_mods_from_xinput2_event(&xev.mods, &xev.group, false, &mut callback);
+                self.xinput2_mouse_motion(xev, &mut callback);
+            },
+            xinput2::XI_Enter => {
+                let xev: &XIEnterEvent = unsafe { xev.as_event() };
+                self.xinput2_mouse_enter(xev, &mut callback);
+            },
+            xinput2::XI_Leave => {
+                let xev: &XILeaveEvent = unsafe { xev.as_event() };
+                self.update_mods_from_xinput2_event(&xev.mods, &xev.group, false, &mut callback);
+                self.xinput2_mouse_left(xev, &mut callback);
+            },
+            xinput2::XI_FocusIn => {
+                let xev: &XIFocusInEvent = unsafe { xev.as_event() };
+                self.xinput2_focused(xev, &mut callback);
+            },
+            xinput2::XI_FocusOut => {
+                let xev: &XIFocusOutEvent = unsafe { xev.as_event() };
+                self.xinput2_unfocused(xev, &mut callback);
+            },
+            xinput2::XI_TouchBegin | xinput2::XI_TouchUpdate | xinput2::XI_TouchEnd => {
+                let phase = match evtype {
+                    xinput2::XI_TouchBegin => TouchPhase::Started,
+                    xinput2::XI_TouchUpdate => TouchPhase::Moved,
+                    xinput2::XI_TouchEnd => TouchPhase::Ended,
+                    _ => unreachable!(),
+                };
+
+                let xev: &XIDeviceEvent = unsafe { xev.as_event() };
+                self.xinput2_touch(xev, phase, &mut callback);
+            },
+            xinput2::XI_RawButtonPress | xinput2::XI_RawButtonRelease => {
+                let state = match evtype {
+                    xinput2::XI_RawButtonPress => ElementState::Pressed,
+                    xinput2::XI_RawButtonRelease => ElementState::Released,
+                    _ => unreachable!(),
+                };
+
+                let xev: &XIRawEvent = unsafe { xev.as_event() };
+                self.xinput2_raw_button_input(xev, state, &mut callback);
+            },
+            xinput2::XI_RawMotion => {
+                let xev: &XIRawEvent = unsafe { xev.as_event() };
+                self.xinput2_raw_mouse_motion(xev, &mut callback);
+            },
+            xinput2::XI_RawKeyPress | xinput2::XI_RawKeyRelease => {
+                let state = match evtype {
+                    xinput2::XI_RawKeyPress => ElementState::Pressed,
+                    xinput2::XI_RawKeyRelease => ElementState::Released,
+                    _ => unreachable!(),
+                };
+
+                let xev: &xinput2::XIRawEvent = unsafe { xev.as_event() };
+                self.xinput2_raw_key_input(xev, state, &mut callback);
+            },
+
+            xinput2::XI_HierarchyChanged => {
+                let xev: &XIHierarchyEvent = unsafe { xev.as_event() };
+                self.xinput2_hierarchy_changed(xev, &mut callback);
+            },
+            _ => {},
         }
     }
 
@@ -1287,7 +1399,7 @@ impl EventProcessor {
             &mut callback,
         );
 
-        self.update_mods_from_query(window_id, &mut callback);
+        self.update_mods_from_query(window_id, true, &mut callback);
 
         // The deviceid for this event is for a keyboard instead of a pointer,
         // so we have to do a little extra work.
@@ -1651,6 +1763,7 @@ impl EventProcessor {
     fn update_mods_from_query<T: 'static, F>(
         &mut self,
         window_id: crate::window::WindowId,
+        force: bool,
         mut callback: F,
     ) where
         F: FnMut(&RootAEL, Event<T>),
@@ -1679,7 +1792,7 @@ impl EventProcessor {
         }
 
         let mods = xkb_state.modifiers();
-        self.send_modifiers(window_id, mods.into(), true, &mut callback)
+        self.send_modifiers(window_id, mods.into(), force, &mut callback)
     }
 
     pub fn update_mods_from_core_event<T: 'static, F>(

@@ -96,3 +96,4 @@ changelog entry.
 - On Wayland, send the serial of the latest input with the request for an activation token, so that the compositor honors the token.
 - On Windows, add the scancode conversion of the `Undo`, `Cut`, `Copy`, `Paste`, `Help`, `Eject`, `Sleep`, `WakeUp`, `Lang3` and `Lang4` keys.
 - On X11, fix the modifiers that are already down when a window gets the focus not being reported.
+- On X11, keep clicks and changes of the focus behind the keys typed before them that an input method still has.

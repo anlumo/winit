@@ -42,6 +42,7 @@ mod dnd;
 mod event_processor;
 pub mod ffi;
 mod ime;
+mod ime_order;
 mod monitor;
 mod util;
 mod window;
@@ -54,6 +55,7 @@ use atoms::*;
 use dnd::{Dnd, DndState};
 use event_processor::{EventProcessor, MAX_MOD_REPLAY_LEN};
 use ime::{Ime, ImeCreationError, ImeReceiver, ImeRequest, ImeSender};
+use ime_order::ImeOrder;
 pub(crate) use monitor::{MonitorHandle, VideoModeHandle};
 use window::UnownedWindow;
 pub(crate) use xdisplay::{XConnection, XError, XNotSupported};
@@ -329,6 +331,8 @@ impl<T: 'static> EventLoop<T> {
             active_window: None,
             modifiers: Default::default(),
             is_composing: false,
+            ime_order: ImeOrder::new(),
+            ime_request: None,
         };
 
         // Register for device hotplug events
@@ -460,7 +464,14 @@ impl<T: 'static> EventLoop<T> {
                 },
             };
 
-            min_timeout(control_flow_timeout, timeout)
+            // Clicks can wait for the input method, but not forever.
+            let held_timeout = self
+                .event_processor
+                .ime_order
+                .deadline()
+                .map(|deadline| deadline.saturating_duration_since(start));
+
+            min_timeout(held_timeout, min_timeout(control_flow_timeout, timeout))
         };
 
         self.state.x11_readiness = Readiness::EMPTY;
@@ -579,22 +590,25 @@ impl<T: 'static> EventLoop<T> {
         F: FnMut(Event<T>, &RootAEL),
     {
         let mut xev = MaybeUninit::uninit();
+        let mut callback = |window_target: &RootAEL, event| {
+            if let Event::WindowEvent {
+                window_id: crate::window::WindowId(wid),
+                event: WindowEvent::RedrawRequested,
+            } = event
+            {
+                let window_target = EventProcessor::window_target(window_target);
+                window_target.redraw_sender.send(wid).unwrap();
+            } else {
+                callback(event, window_target);
+            }
+        };
 
         while unsafe { self.event_processor.poll_one_event(xev.as_mut_ptr()) } {
             let mut xev = unsafe { xev.assume_init() };
-            self.event_processor.process_event(&mut xev, |window_target, event| {
-                if let Event::WindowEvent {
-                    window_id: crate::window::WindowId(wid),
-                    event: WindowEvent::RedrawRequested,
-                } = event
-                {
-                    let window_target = EventProcessor::window_target(window_target);
-                    window_target.redraw_sender.send(wid).unwrap();
-                } else {
-                    callback(event, window_target);
-                }
-            });
+            self.event_processor.process_event(&mut xev, &mut callback);
         }
+
+        self.event_processor.expire_held_events(&mut callback);
     }
 
     fn control_flow(&self) -> ControlFlow {
