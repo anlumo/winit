@@ -1665,7 +1665,7 @@ impl EventProcessor {
         unsafe {
             let mut state: XkbStateRec = std::mem::zeroed();
             if (wt.xconn.xlib.XkbGetState)(wt.xconn.display, XkbId::USE_CORE_KBD.into(), &mut state)
-                == xlib::True
+                == xlib::Success as c_int
             {
                 xkb_state.update_modifiers(
                     state.base_mods as u32,

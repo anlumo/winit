@@ -95,3 +95,4 @@ changelog entry.
 - On Windows, fix a panic on a dead key whose key press was already sent.
 - On Wayland, send the serial of the latest input with the request for an activation token, so that the compositor honors the token.
 - On Windows, add the scancode conversion of the `Undo`, `Cut`, `Copy`, `Paste`, `Help`, `Eject`, `Sleep`, `WakeUp`, `Lang3` and `Lang4` keys.
+- On X11, fix the modifiers that are already down when a window gets the focus not being reported.
