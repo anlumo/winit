@@ -2,13 +2,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ptr;
+use std::rc::Rc;
 
 use objc2::rc::{Retained, WeakId};
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{declare_class, msg_send, msg_send_id, mutability, sel, ClassType, DeclaredClass};
 use objc2_app_kit::{
     NSApplication, NSCursor, NSEvent, NSEventModifierFlags, NSEventPhase, NSEventType, NSResponder,
-    NSTextInputClient, NSTrackingRectTag, NSView, NSViewFrameDidChangeNotification,
+    NSTextInputClient, NSTrackingArea, NSTrackingAreaOptions, NSTrackingRectTag, NSView,
+    NSViewFrameDidChangeNotification,
 };
 use objc2_foundation::{
     MainThreadMarker, NSArray, NSAttributedString, NSAttributedStringKey, NSCopying,
@@ -30,7 +32,7 @@ use crate::event::{
     WindowEvent,
 };
 use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
-use crate::platform::macos::OptionAsAlt;
+use crate::platform::macos::{CursorPassthrough, OptionAsAlt};
 use crate::platform_impl::text::utf16_to_utf8_offset;
 
 #[derive(Debug)]
@@ -109,7 +111,24 @@ fn get_left_modifier_code(key: &Key) -> KeyCode {
     }
 }
 
-#[derive(Debug)]
+/// What a view has while `WindowExtMacOS::set_cursor_passthrough` is set.
+struct Passthrough {
+    through: Rc<CursorPassthrough>,
+    /// Reports the moves.
+    area: Retained<NSTrackingArea>,
+    last_move: LastMove,
+}
+
+/// The time of the last `mouseMoved:`. With an area of ours the same one comes twice while the view
+/// is the first responder too: once for each.
+struct LastMove(Cell<Option<f64>>);
+
+impl LastMove {
+    fn is_again(&self, time: f64) -> bool {
+        self.0.replace(Some(time)) == Some(time)
+    }
+}
+
 pub struct ViewState {
     /// Strong reference to the global application state.
     app_delegate: Retained<ApplicationDelegate>,
@@ -146,6 +165,9 @@ pub struct ViewState {
 
     /// The state of the `Option` as `Alt`.
     option_as_alt: Cell<OptionAsAlt>,
+
+    /// Where the mouse belongs to a view below this one.
+    passthrough: RefCell<Option<Passthrough>>,
 }
 
 declare_class!(
@@ -216,6 +238,18 @@ declare_class!(
             }
 
             // This is a direct subclass of NSView, no need to call superclass' drawRect:
+        }
+
+        #[method_id(hitTest:)]
+        fn hit_test(&self, point: NSPoint) -> Option<Retained<NSView>> {
+            // Without a trace: AppKit asks all the time.
+            let found: Option<Retained<NSView>> =
+                unsafe { msg_send_id![super(self), hitTest: point] };
+            let this: &NSView = self;
+            // Nil is outside of the view, where somebody may ask as well.
+            let mine = found.as_deref().map_or(true, |view| ptr::eq(view, this));
+            let other = if mine { self.passed_through(point) } else { None };
+            other.or(found)
         }
 
         #[method(acceptsFirstResponder)]
@@ -682,6 +716,13 @@ declare_class!(
 
         #[method(mouseMoved:)]
         fn mouse_moved(&self, event: &NSEvent) {
+            let time = unsafe { event.timestamp() };
+            let passthrough = self.ivars().passthrough.borrow();
+            let again = passthrough.as_ref().is_some_and(|p| p.last_move.is_again(time));
+            drop(passthrough);
+            if again {
+                return;
+            }
             if self.handle_event(event) {
                 return;
             }
@@ -713,11 +754,16 @@ declare_class!(
         }
 
         #[method(mouseEntered:)]
-        fn mouse_entered(&self, _event: &NSEvent) {
+        fn mouse_entered(&self, event: &NSEvent) {
             trace_scope!("mouseEntered:");
             self.queue_event(WindowEvent::CursorEntered {
                 device_id: DEVICE_ID,
             });
+            // Who gets the next click depends on what the application makes of the position, so it
+            // has to have one before.
+            if self.ivars().passthrough.borrow().is_some() {
+                self.mouse_motion(event);
+            }
         }
 
         #[method(mouseExited:)]
@@ -883,6 +929,7 @@ impl WinitView {
             accepts_first_mouse,
             _ns_window: WeakId::new(&window.retain()),
             option_as_alt: Cell::new(option_as_alt),
+            passthrough: Default::default(),
         });
         let this: Retained<Self> = unsafe { msg_send_id![super(this), init] };
 
@@ -1022,6 +1069,69 @@ impl WinitView {
             self.ivars().modifiers.set(Modifiers::default());
             self.queue_event(WindowEvent::ModifiersChanged(self.ivars().modifiers.get()));
         }
+    }
+
+    pub(super) fn set_cursor_passthrough(&self, through: Option<CursorPassthrough>) {
+        if let Some(old) = self.ivars().passthrough.take() {
+            unsafe { self.removeTrackingArea(&old.area) };
+        }
+        let new = through.map(|through| Passthrough {
+            through: Rc::new(through),
+            area: self.listen_for_moves(),
+            last_move: LastMove(Cell::new(None)),
+        });
+        *self.ivars().passthrough.borrow_mut() = new;
+    }
+
+    /// Replace the area that reports the moves, if there is one.
+    ///
+    /// An area from before the window became borderless, see-through and higher reports nothing
+    /// any more while another application is active, though it is still installed. A new one does
+    /// (seen on macOS 27.2).
+    pub(super) fn renew_passthrough(&self) {
+        // Not borrowed while AppKit is called: it can come back here.
+        let old = self.ivars().passthrough.borrow().as_ref().map(|p| p.area.clone());
+        if let Some(old) = old {
+            unsafe { self.removeTrackingArea(&old) };
+            let new = self.listen_for_moves();
+            if let Some(passthrough) = &mut *self.ivars().passthrough.borrow_mut() {
+                passthrough.area = new;
+            }
+        }
+    }
+
+    /// The view below this one that the mouse belongs to at `point`, which is in the coordinates of
+    /// the superview.
+    ///
+    /// `hitTest:` answers with it, and not with nil. A click would find its way for nil too, but a
+    /// `WKWebView` asks the content view for the view at the mouse, and heeds no move that isn't
+    /// its own (seen on macOS 27.2).
+    fn passed_through(&self, point: NSPoint) -> Option<Retained<NSView>> {
+        // Not borrowed while the application is asked: it can come back here.
+        let through = self.ivars().passthrough.borrow().as_ref()?.through.clone();
+        let at = self.convertPoint_fromView(point, unsafe { self.superview() }.as_deref());
+        let other = through(LogicalPosition::new(at.x, at.y))?;
+        // SAFETY: whoever has set the function has promised a valid view.
+        unsafe { Retained::retain(other.as_ptr().cast()) }
+    }
+
+    /// `mouseMoved:` comes through the window otherwise, which sends it to the first responder of
+    /// the key window: not to this view while the one below has the focus.
+    fn listen_for_moves(&self) -> Retained<NSTrackingArea> {
+        // `mouseEntered:` and `mouseExited:` have the tracking rectangle already.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::NSTrackingMouseMoved
+                    | NSTrackingAreaOptions::NSTrackingActiveAlways
+                    | NSTrackingAreaOptions::NSTrackingInVisibleRect,
+                Some(self),
+                None,
+            )
+        };
+        unsafe { self.addTrackingArea(&area) };
+        area
     }
 
     pub(super) fn set_option_as_alt(&self, value: OptionAsAlt) {
@@ -1257,5 +1367,18 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
         }
     } else {
         event.copy()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_move_counts_once() {
+        let last = LastMove(Cell::new(None));
+        // An event that a program has made can have the time 0.
+        let seen = [0.0, 0.0, 1.5, 1.5, 0.0].map(|time| last.is_again(time));
+        assert_eq!(seen, [false, true, false, true, false]);
     }
 }

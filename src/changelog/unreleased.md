@@ -46,6 +46,8 @@ changelog entry.
   (xdg-shell v6 `suspended` state).
 - On Wayland, added ext-background-effect-v1 support.
 - On Wayland, add `WindowExtWayland::is_blurred`.
+- On macOS, add `WindowExtMacOS::set_cursor_passthrough`, for a window whose content view has another
+  view below it.
 
 ### Changed
 

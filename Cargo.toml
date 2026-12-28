@@ -170,6 +170,7 @@ features = [
     "NSScreen",
     "NSTextInputClient",
     "NSTextInputContext",
+    "NSTrackingArea",
     "NSView",
     "NSVisualEffectView",
     "NSWindow",

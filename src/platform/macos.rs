@@ -83,13 +83,18 @@
 //! ```
 
 use std::os::raw::c_void;
+use std::ptr::NonNull;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
+use crate::dpi::LogicalPosition;
 use crate::event_loop::{ActiveEventLoop, EventLoopBuilder};
 use crate::monitor::MonitorHandle;
 use crate::window::{Window, WindowAttributes};
+
+/// See [`WindowExtMacOS::set_cursor_passthrough`].
+pub type CursorPassthrough = Box<dyn Fn(LogicalPosition<f64>) -> Option<NonNull<c_void>> + Send>;
 
 /// Additional methods on [`Window`] that are specific to MacOS.
 pub trait WindowExtMacOS {
@@ -170,6 +175,29 @@ pub trait WindowExtMacOS {
 
     /// Getter for the [`WindowExtMacOS::set_borderless_game`].
     fn is_borderless_game(&self) -> bool;
+
+    /// Let the mouse through to a view below the content view, in the places where `through`
+    /// answers with that view. `None` ends that.
+    ///
+    /// This is for an application that puts a view of its own below the content view, in the same
+    /// window, and leaves a part of what it draws see-through there. `through` gets a position in
+    /// the content view, from its upper left corner, and answers with the `NSView` the mouse
+    /// belongs to there, or `None` for the content view. The position can be outside of the content
+    /// view, if somebody asks for the view there. `through` is called on the main thread, for every
+    /// button that is pressed, every scroll and whenever else somebody looks for the view at a
+    /// position, so it has to be quick.
+    ///
+    /// A press, all until its release, and a scroll then go to the other view, and the window
+    /// reports nothing of them. [`WindowEvent::CursorMoved`] is reported for the whole window as
+    /// before, and as long as `through` is set also while the other view has the keyboard focus or
+    /// the window is not the key window.
+    ///
+    /// # Safety
+    ///
+    /// Each pointer that `through` answers with must be a valid `NSView` at that moment.
+    ///
+    /// [`WindowEvent::CursorMoved`]: crate::event::WindowEvent::CursorMoved
+    unsafe fn set_cursor_passthrough(&self, through: Option<CursorPassthrough>);
 }
 
 impl WindowExtMacOS for Window {
@@ -251,6 +279,12 @@ impl WindowExtMacOS for Window {
     #[inline]
     fn is_borderless_game(&self) -> bool {
         self.window.maybe_wait_on_main(|w| w.is_borderless_game())
+    }
+
+    #[inline]
+    unsafe fn set_cursor_passthrough(&self, through: Option<CursorPassthrough>) {
+        // SAFETY: upheld by the caller.
+        self.window.maybe_wait_on_main(|w| unsafe { w.set_cursor_passthrough(through) })
     }
 }
 
