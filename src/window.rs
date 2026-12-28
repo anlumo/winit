@@ -954,7 +954,8 @@ impl Window {
     /// ## Platform-specific
     ///
     /// - **Android / iOS / X11 / Web / Windows:** Unsupported.
-    /// - **Wayland:** Only works with the `ext_background_effect_manager_v1` protocol.
+    /// - **Wayland:** Only works with the `ext_background_effect_manager_v1` protocol. Whether it does
+    ///   is in `WindowExtWayland::is_blurred`.
     /// - **macOS:** The system's material, which also tints what it blurs.
     #[inline]
     pub fn set_blur(&self, blur: bool) {

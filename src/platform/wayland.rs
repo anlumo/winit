@@ -81,6 +81,17 @@ impl<T> EventLoopBuilderExtWayland for EventLoopBuilder<T> {
 pub trait WindowExtWayland {
     /// Returns `xdg_toplevel` of the window or [`None`] if the window is X11 window.
     fn xdg_toplevel(&self) -> Option<NonNull<c_void>>;
+
+    /// Whether the compositor blurs what is behind the window: [`Window::set_blur`] asked for
+    /// it, and the compositor can do it. Always `false` for an X11 window.
+    ///
+    /// This can change while the window is open, for instance when the user turns the effect off.
+    /// There is no event for it, but the event loop wakes up, so ask in
+    /// [`ApplicationHandler::about_to_wait`].
+    ///
+    /// [`Window::set_blur`]: crate::window::Window::set_blur
+    /// [`ApplicationHandler::about_to_wait`]: crate::application::ApplicationHandler::about_to_wait
+    fn is_blurred(&self) -> bool;
 }
 
 impl WindowExtWayland for Window {
@@ -92,6 +103,16 @@ impl WindowExtWayland for Window {
             crate::platform_impl::Window::X(_) => None,
             #[cfg(wayland_platform)]
             crate::platform_impl::Window::Wayland(window) => window.xdg_toplevel(),
+        }
+    }
+
+    #[inline]
+    fn is_blurred(&self) -> bool {
+        match &self.window {
+            #[cfg(x11_platform)]
+            crate::platform_impl::Window::X(_) => false,
+            #[cfg(wayland_platform)]
+            crate::platform_impl::Window::Wayland(window) => window.is_blurred(),
         }
     }
 }

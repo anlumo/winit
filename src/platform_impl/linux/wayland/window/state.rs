@@ -1155,6 +1155,11 @@ impl WindowState {
         }
     }
 
+    /// Whether blur was asked for and the compositor can do it at the moment.
+    pub fn is_blurred(&self) -> bool {
+        self.blur.is_some() && self.blur_manager.as_ref().is_some_and(|mgr| mgr.can_blur())
+    }
+
     /// Set the window title to a new value.
     ///
     /// This will automatically truncate the title to something meaningful.

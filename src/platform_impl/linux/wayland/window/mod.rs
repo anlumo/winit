@@ -420,6 +420,11 @@ impl Window {
     }
 
     #[inline]
+    pub fn is_blurred(&self) -> bool {
+        self.window_state.lock().unwrap().is_blurred()
+    }
+
+    #[inline]
     pub fn set_decorations(&self, decorate: bool) {
         self.window_state.lock().unwrap().set_decorate(decorate)
     }
