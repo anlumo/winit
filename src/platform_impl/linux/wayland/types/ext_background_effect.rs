@@ -1,3 +1,6 @@
+//! Handling of the blur behind a window.
+
+use sctk::compositor::Region;
 use sctk::globals::GlobalData;
 use sctk::reexports::client::globals::{BindError, GlobalList};
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
@@ -21,12 +24,30 @@ impl ExtBackgroundEffectManager {
         Ok(Self { manager })
     }
 
+    /// Creates a new blur effect for the surface.
     pub fn blur(
-        &mut self,
+        &self,
         surface: &WlSurface,
         queue_handle: &QueueHandle<WinitState>,
-    ) -> ExtBackgroundEffectSurfaceV1 {
-        self.manager.get_background_effect(surface, queue_handle, ())
+    ) -> SurfaceBlurEffect {
+        SurfaceBlurEffect(self.manager.get_background_effect(surface, queue_handle, ()))
+    }
+}
+
+/// The blur of one surface, which ends when this is dropped.
+#[derive(Debug)]
+pub struct SurfaceBlurEffect(ExtBackgroundEffectSurfaceV1);
+
+impl SurfaceBlurEffect {
+    /// Takes effect on the next commit of the surface, as does the drop.
+    pub fn set_region(&self, region: &Region) {
+        self.0.set_blur_region(Some(region.wl_region()));
+    }
+}
+
+impl Drop for SurfaceBlurEffect {
+    fn drop(&mut self) {
+        self.0.destroy();
     }
 }
 

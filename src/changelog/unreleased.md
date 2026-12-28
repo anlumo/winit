@@ -58,6 +58,11 @@ changelog entry.
   called or not. It is the system's material now, with a tint that follows the theme, and no longer
   a plain blur.
 
+### Removed
+
+- On Wayland, removed the blur with KDE's `org_kde_kwin_blur` protocol, which KWin 6.7 no longer has,
+  and with it the dependency on `wayland-protocols-plasma`.
+
 ### Fixed
 
 - On macOS, fix the hot spot of `CursorIcon::Move`, `AllScroll` and `Cell`, whose y was their x.

@@ -33,8 +33,10 @@ use crate::cursor::CustomCursor as RootCustomCursor;
 use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, Size};
 use crate::error::{ExternalError, NotSupportedError};
 use crate::platform_impl::wayland::logical_to_physical_rounded;
-use crate::platform_impl::wayland::types::bgr_effects::{BgrEffectManager, SurfaceBlurEffect};
 use crate::platform_impl::wayland::types::cursor::{CustomCursor, SelectedCursor};
+use crate::platform_impl::wayland::types::ext_background_effect::{
+    ExtBackgroundEffectManager, SurfaceBlurEffect,
+};
 use crate::platform_impl::{PlatformCustomCursor, WindowId};
 use crate::window::{CursorGrabMode, CursorIcon, ImePurpose, ResizeDirection, Theme};
 
@@ -149,7 +151,7 @@ pub struct WindowState {
     viewport: Option<WpViewport>,
     fractional_scale: Option<WpFractionalScaleV1>,
     blur: Option<SurfaceBlurEffect>,
-    blur_manager: Option<BgrEffectManager>,
+    blur_manager: Option<ExtBackgroundEffectManager>,
 
     /// Whether the client side decorations have pending move operations.
     ///
@@ -1125,11 +1127,10 @@ impl WindowState {
     #[must_use]
     pub fn set_blur(&mut self, blurred: bool) -> bool {
         if !blurred {
-            self.blur = None;
-            return true;
+            return self.blur.take().is_some();
         }
 
-        let mgr = match self.blur_manager.as_mut() {
+        let mgr = match self.blur_manager.as_ref() {
             Some(mgr) => mgr,
             None => {
                 info!("Blur manager unavailable, unable to change blur");
@@ -1140,14 +1141,15 @@ impl WindowState {
         let blur = match self.blur.as_ref() {
             Some(blur) => blur,
             None => {
-                self.blur = Some(mgr.new_blur_effect(self.window.wl_surface(), &self.queue_handle));
+                self.blur = Some(mgr.blur(self.window.wl_surface(), &self.queue_handle));
                 self.blur.as_ref().unwrap()
             },
         };
 
         if let Ok(region) = Region::new(&*self.compositor) {
             region.add(0, 0, i32::MAX, i32::MAX);
-            blur.set_blur(Some(&region))
+            blur.set_region(&region);
+            true
         } else {
             false
         }
