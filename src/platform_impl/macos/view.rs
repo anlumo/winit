@@ -17,6 +17,7 @@ use objc2_foundation::{
     NSMutableAttributedString, NSNotFound, NSNotificationCenter, NSObject, NSObjectProtocol,
     NSPoint, NSRange, NSRect, NSSize, NSString, NSUInteger,
 };
+use smol_str::SmolStr;
 
 use super::app_state::ApplicationDelegate;
 use super::cursor::{default_cursor, invisible_cursor};
@@ -31,9 +32,11 @@ use crate::event::{
     DeviceEvent, ElementState, Ime, KeyEvent, Modifiers, MouseButton, MouseScrollDelta, TouchPhase,
     WindowEvent,
 };
-use crate::keyboard::{Key, KeyCode, KeyLocation, ModifiersState, NamedKey};
+use crate::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersState, NamedKey, NativeKeyCode, PhysicalKey,
+};
 use crate::platform::macos::{CursorPassthrough, OptionAsAlt};
-use crate::platform_impl::text::utf16_to_utf8_offset;
+use crate::platform_impl::text::{join, lossy, utf16, utf16_to_utf8_offset};
 
 #[derive(Debug)]
 struct CursorState {
@@ -141,6 +144,10 @@ pub struct ViewState {
     tracking_rect: Cell<Option<NSTrackingRectTag>>,
     ime_state: Cell<ImeState>,
     input_source: RefCell<String>,
+
+    /// The first half of a character (a surrogate) that was typed without the second. A program
+    /// that types for the user can send an emoji in two key events.
+    half: Cell<Option<u16>>,
 
     /// True if this view was in a preedit session that will result in a commit.
     pending_commit: Cell<bool>,
@@ -346,6 +353,8 @@ declare_class!(
             }
 
             if unsafe { self.hasMarkedText() } {
+                // Before the preedit, during which an application may take no text from keys.
+                self.lose_half();
                 self.ivars().ime_state.set(ImeState::Preedit);
             } else {
                 // In case the preedit was cleared, set IME into the Ground state.
@@ -353,7 +362,7 @@ declare_class!(
             }
             self.ivars().pending_commit.set(true);
 
-            let string = string.to_string();
+            let string = lossy(&string);
             let cursor_range = if string.is_empty() {
                 // An empty string basically means that there's no preedit, so indicate that by
                 // sending a `None` cursor range.
@@ -447,16 +456,21 @@ declare_class!(
             let string = if string.is_kind_of::<NSAttributedString>() {
                 let string: *const NSObject = string;
                 let string: *const NSAttributedString = string.cast();
-                unsafe { &*string }.string().to_string()
+                utf16(&unsafe { &*string }.string())
             } else {
                 let string: *const NSObject = string;
                 let string: *const NSString = string.cast();
-                unsafe { &*string }.to_string()
+                utf16(unsafe { &*string })
             };
 
-            let is_control = string.chars().next().is_some_and(|c| c.is_control());
+            let is_control = char::decode_utf16(string.iter().copied())
+                .next()
+                .is_some_and(|c| c.is_ok_and(char::is_control));
             let has_marked = unsafe { self.hasMarkedText() };
-            let pending_commit = self.ivars().pending_commit.get();
+            // The second half of a commit can come in the same key.
+            let pending_commit = self.ivars().pending_commit.get()
+                || (self.ivars().half.get().is_some()
+                    && self.ivars().ime_state.get() == ImeState::Committed);
             let ime_enabled = self.is_ime_enabled();
 
             // Clear preedit if there is marked text.
@@ -469,7 +483,7 @@ declare_class!(
             // which should go through keyboard input instead of paste.
             if pending_commit && ime_enabled && !is_control {
                 self.ivars().pending_commit.set(false);
-                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                self.commit(string);
                 self.ivars().ime_state.set(ImeState::Committed);
             } else if !self.ivars().interpreting_key_events.get()
                 && self.ivars().ime_allowed.get()
@@ -482,7 +496,7 @@ declare_class!(
                     *self.ivars().input_source.borrow_mut() = self.current_input_source();
                     self.queue_event(WindowEvent::Ime(Ime::Enabled));
                 }
-                self.queue_event(WindowEvent::Ime(Ime::Commit(string)));
+                self.commit(string);
                 self.ivars().ime_state.set(ImeState::Ground);
             }
         }
@@ -562,6 +576,7 @@ declare_class!(
             };
 
             if !had_ime_input || self.ivars().forward_key_to_app.get() {
+                let event = self.join_half(event);
                 let key_event = create_key_event(&event, true, unsafe { event.isARepeat() });
                 self.queue_event(WindowEvent::KeyboardInput {
                     device_id: DEVICE_ID,
@@ -921,6 +936,7 @@ impl WinitView {
             tracking_rect: Default::default(),
             ime_state: Default::default(),
             input_source: Default::default(),
+            half: Default::default(),
             pending_commit: Default::default(),
             ime_allowed: Default::default(),
             forward_key_to_app: Default::default(),
@@ -1063,6 +1079,62 @@ impl WinitView {
         input_context.invalidateCharacterCoordinates();
     }
 
+    /// Puts the text of a pressed key behind the half that waits, and keeps a first half at its end
+    /// for the next key.
+    fn join_half(&self, event: Retained<NSEvent>) -> Retained<NSEvent> {
+        let units = unsafe { event.characters() }.map(|s| utf16(&s)).unwrap_or_default();
+        let waiting = self.ivars().half.get();
+        let typed = join(waiting, units);
+        if typed.lost {
+            self.lose_half();
+        }
+        self.ivars().half.set(typed.waits);
+        if typed.waits.is_some() || (waiting.is_some() && !typed.lost) {
+            with_characters(&event, &NSString::from_str(&typed.text))
+        } else {
+            event
+        }
+    }
+
+    /// Sends a text that no key belongs to.
+    fn commit(&self, units: Vec<u16>) {
+        let typed = join(self.ivars().half.get(), units);
+        if typed.lost {
+            self.lose_half();
+        }
+        self.ivars().half.set(typed.waits);
+        if typed.waits.is_none() || !typed.text.is_empty() {
+            self.queue_event(WindowEvent::Ime(Ime::Commit(typed.text)));
+        }
+    }
+
+    /// The second half has not come: types U+FFFD, since a text field of AppKit shows a sign for a
+    /// lone half too.
+    pub(super) fn lose_half(&self) {
+        if self.ivars().half.take().is_none() {
+            return;
+        }
+        let text = SmolStr::new_static("\u{FFFD}");
+        for state in [ElementState::Pressed, ElementState::Released] {
+            self.queue_event(WindowEvent::KeyboardInput {
+                device_id: DEVICE_ID,
+                event: KeyEvent {
+                    physical_key: PhysicalKey::Unidentified(NativeKeyCode::Unidentified),
+                    logical_key: Key::Character(text.clone()),
+                    text: state.is_pressed().then(|| text.clone()),
+                    location: KeyLocation::Standard,
+                    state,
+                    repeat: false,
+                    platform_specific: KeyEventExtra {
+                        text_with_all_modifiers: Some(text.clone()),
+                        key_without_modifiers: Key::Character(text.clone()),
+                    },
+                },
+                is_synthetic: false,
+            });
+        }
+    }
+
     /// Reset modifiers and emit a synthetic ModifiersChanged event if deemed necessary.
     pub(super) fn reset_modifiers(&self) {
         if !self.ivars().modifiers.get().state().is_empty() {
@@ -1147,6 +1219,10 @@ impl WinitView {
         use ElementState::{Pressed, Released};
 
         let current_modifiers = event_mods(ns_event);
+        // Before the modifiers are reported, because with these two a key types no text.
+        if current_modifiers.state().intersects(ModifiersState::SUPER | ModifiersState::CONTROL) {
+            self.lose_half();
+        }
         let prev_modifiers = self.ivars().modifiers.get();
         self.ivars().modifiers.set(current_modifiers);
 
@@ -1278,6 +1354,8 @@ impl WinitView {
     fn mouse_click(&self, event: &NSEvent, button_state: ElementState) {
         let button = mouse_button(event);
 
+        self.lose_half();
+
         self.update_modifiers(event, false);
 
         self.queue_event(WindowEvent::MouseInput {
@@ -1350,23 +1428,28 @@ fn replace_event(event: &NSEvent, option_as_alt: OptionAsAlt) -> Retained<NSEven
             event.charactersIgnoringModifiers().expect("expected characters to be non-null")
         };
 
-        unsafe {
-            NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                event.r#type(),
-                event.locationInWindow(),
-                event.modifierFlags(),
-                event.timestamp(),
-                event.windowNumber(),
-                None,
-                &ns_chars,
-                &ns_chars,
-                event.isARepeat(),
-                event.keyCode(),
-            )
-            .unwrap()
-        }
+        with_characters(event, &ns_chars)
     } else {
         event.copy()
+    }
+}
+
+/// The same key with another text.
+fn with_characters(event: &NSEvent, characters: &NSString) -> Retained<NSEvent> {
+    unsafe {
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            event.r#type(),
+            event.locationInWindow(),
+            event.modifierFlags(),
+            event.timestamp(),
+            event.windowNumber(),
+            None,
+            characters,
+            characters,
+            event.isARepeat(),
+            event.keyCode(),
+        )
+        .unwrap()
     }
 }
 

@@ -106,3 +106,4 @@ changelog entry.
 - On Windows, add the scancode conversion of the `Undo`, `Cut`, `Copy`, `Paste`, `Help`, `Eject`, `Sleep`, `WakeUp`, `Lang3` and `Lang4` keys.
 - On X11, fix the modifiers that are already down when a window gets the focus not being reported.
 - On X11, keep clicks and changes of the focus behind the keys typed before them that an input method still has.
+- On macOS and iOS, fix a crash on a text with half of a surrogate pair. On macOS an emoji typed in two halves, as programs that type for the user do, arrives whole.

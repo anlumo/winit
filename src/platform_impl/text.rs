@@ -9,6 +9,7 @@
 ///
 /// The mapping is monotone non-decreasing, so applying it to the location and end of a
 /// range (where `location <= end`) can never produce an inverted byte range.
+#[cfg(any(macos_platform, windows_platform, test))]
 pub(crate) fn utf16_to_utf8_offset(s: &str, utf16_offset: usize) -> usize {
     let mut utf16_pos = 0;
     for (utf8_pos, ch) in s.char_indices() {
@@ -25,9 +26,122 @@ pub(crate) fn utf16_to_utf8_offset(s: &str, utf16_offset: usize) -> usize {
     s.len()
 }
 
+/// A text of the system's in UTF-16, which can have half of a surrogate pair in it.
+///
+/// For such a text `UTF8String` is null, and `NSString::to_string()` makes a slice of that.
+#[cfg(any(macos_platform, ios_platform))]
+pub(crate) fn utf16(string: &objc2_foundation::NSString) -> Vec<u16> {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct CFRange {
+        location: isize,
+        length: isize,
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFStringGetLength(string: *const c_void) -> isize;
+        fn CFStringGetCharacters(string: *const c_void, range: CFRange, buffer: *mut u16);
+    }
+
+    // By CoreFoundation, because `getCharacters:range:` has another type encoding in AppKit's
+    // strings of a Swift class, and objc2 panics on that.
+    let string: *const c_void = (string as *const objc2_foundation::NSString).cast();
+    // SAFETY: `NSString` and `CFString` are toll-free bridged.
+    let length = unsafe { CFStringGetLength(string) };
+    let mut units = vec![0; length as usize];
+    // SAFETY: As above, and there is room for `length` units.
+    unsafe {
+        CFStringGetCharacters(string, CFRange { location: 0, length }, units.as_mut_ptr());
+    }
+    units
+}
+
+/// A text of the system's, with U+FFFD for each half of a surrogate pair.
+#[cfg(any(macos_platform, ios_platform))]
+pub(crate) fn lossy(string: &objc2_foundation::NSString) -> String {
+    String::from_utf16_lossy(&utf16(string))
+}
+
+/// Typed text, of which a character can come in two halves, one after the other.
+#[cfg(any(macos_platform, test))]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Typed {
+    /// The half that waited had no other half in this text.
+    pub lost: bool,
+    pub text: String,
+    /// A first half at the end, which is not in `text`.
+    pub waits: Option<u16>,
+}
+
+/// Puts typed text behind the first half that waits from the text before it.
+#[cfg(any(macos_platform, test))]
+pub(crate) fn join(waiting: Option<u16>, mut units: Vec<u16>) -> Typed {
+    let completes = matches!(units.first(), Some(0xdc00..=0xdfff));
+    if let Some(first) = waiting.filter(|_| completes) {
+        units.insert(0, first);
+    }
+    let waits = units.last().copied().filter(|last| matches!(last, 0xd800..=0xdbff));
+    if waits.is_some() {
+        units.pop();
+    }
+    Typed { lost: waiting.is_some() && !completes, text: String::from_utf16_lossy(&units), waits }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::utf16_to_utf8_offset;
+    use super::{join, utf16_to_utf8_offset, Typed};
+
+    const HIGH: u16 = 0xd83d;
+    const LOW: u16 = 0xde00;
+
+    #[test]
+    fn halves_are_joined_and_a_lone_one_is_replaced() {
+        for (waiting, units, lost, text, waits) in [
+            (None, vec![0x61], false, "a", None),
+            (None, vec![], false, "", None),
+            (None, vec![HIGH, LOW], false, "\u{1F600}", None),
+            (None, vec![HIGH], false, "", Some(HIGH)),
+            (None, vec![0x61, HIGH], false, "a", Some(HIGH)),
+            (None, vec![HIGH, 0x61], false, "\u{FFFD}a", None),
+            (None, vec![LOW], false, "\u{FFFD}", None),
+            (Some(HIGH), vec![LOW], false, "\u{1F600}", None),
+            (Some(HIGH), vec![LOW, 0x61], false, "\u{1F600}a", None),
+            (Some(HIGH), vec![LOW, HIGH], false, "\u{1F600}", Some(HIGH)),
+            (Some(HIGH), vec![0x61], true, "a", None),
+            (Some(HIGH), vec![HIGH], true, "", Some(HIGH)),
+            (Some(HIGH), vec![], true, "", None),
+        ] {
+            let expected = Typed { lost, text: text.into(), waits };
+            assert_eq!(join(waiting, units.clone()), expected, "{waiting:x?} {units:x?}");
+        }
+    }
+
+    #[test]
+    #[cfg(macos_platform)]
+    fn half_a_character_from_the_system_is_replaced() {
+        use objc2::rc::Retained;
+        use objc2::{msg_send_id, ClassType};
+        use objc2_foundation::NSString;
+
+        for units in
+            [&[0x61, HIGH, 0x62][..], &[HIGH], &[LOW], &[LOW, HIGH], &[HIGH, LOW, 0, 0xe9], &[]]
+        {
+            // SAFETY: `NSString` copies that many units.
+            let string: Retained<NSString> = unsafe {
+                msg_send_id![
+                    NSString::class(),
+                    stringWithCharacters: units.as_ptr(),
+                    length: units.len()
+                ]
+            };
+            assert_eq!(super::utf16(&string), units);
+            assert_eq!(super::lossy(&string), String::from_utf16_lossy(units));
+        }
+        let text = "Grüße \u{1F600}";
+        assert_eq!(super::lossy(&NSString::from_str(text)), text);
+    }
 
     /// Apply the UTF-16 -> UTF-8 conversion to both ends of a `selectedRange {loc, len}`,
     /// mirroring what `set_marked_text` does for the emitted `Ime::Preedit` cursor range.

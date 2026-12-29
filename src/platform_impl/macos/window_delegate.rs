@@ -38,6 +38,7 @@ use crate::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, P
 use crate::error::{ExternalError, NotSupportedError, OsError as RootOsError};
 use crate::event::{InnerSizeWriter, WindowEvent};
 use crate::platform::macos::{CursorPassthrough, OptionAsAlt, WindowExtMacOS};
+use crate::platform_impl::text::lossy;
 use crate::window::{
     Cursor, CursorGrabMode, Icon, ImePurpose, ResizeDirection, Theme, UserAttentionType,
     WindowAttributes, WindowButtons, WindowLevel,
@@ -228,6 +229,7 @@ declare_class!(
             // a synthetic ModifiersChanged event when we lose focus.
             self.view().reset_modifiers();
             self.view().renew_passthrough();
+            self.view().lose_half();
 
             self.queue_event(WindowEvent::Focused(false));
         }
@@ -385,7 +387,7 @@ declare_class!(
             let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
 
             filenames.into_iter().for_each(|file| {
-                let path = PathBuf::from(file.to_string());
+                let path = PathBuf::from(lossy(&file));
                 self.queue_event(WindowEvent::HoveredFile(path));
             });
 
@@ -414,7 +416,7 @@ declare_class!(
             let filenames: Retained<NSArray<NSString>> = unsafe { Retained::cast(filenames) };
 
             filenames.into_iter().for_each(|file| {
-                let path = PathBuf::from(file.to_string());
+                let path = PathBuf::from(lossy(&file));
                 self.queue_event(WindowEvent::DroppedFile(path));
             });
 
